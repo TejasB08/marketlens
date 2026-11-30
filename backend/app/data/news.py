@@ -1,8 +1,17 @@
+import logging
+from concurrent.futures import Future
+from threading import Lock
+
 import yfinance as yf
 from app.utils.cache import SimpleCache
 
-# Separate cache instance (same SimpleCache used for stock data) to avoid polluting stock data cache with news items.
-news_cache = SimpleCache(ttl_seconds=600)
+NEWS_MAX_LIMIT = 50
+_NEWS_PER_SOURCE = 20
+_FEED_KEY = "combined"
+news_cache = SimpleCache(ttl_seconds=600, max_entries=1)
+_news_lock = Lock()
+_news_inflight: Future[list[dict]] | None = None
+logger = logging.getLogger(__name__)
 
 # Tickers whose Yahoo Finance news feed we pull from.
 # Keep this list short — every ticker here is a separate news fetch.
@@ -40,27 +49,18 @@ def _extract_fields(entry: dict) -> dict:
     }
 
 
-def fetch_raw_news(limit: int = 15) -> list:
-    """
-    Fetches recent news across NEWS_SOURCE_TICKERS, dedupes by headline,
-    sorts newest first, and returns at most `limit` items as plain dicts.
-    """
-    cache_key = f"raw_news_{limit}"
-    cached = news_cache.get(cache_key)
-    if cached is not None:
-        return cached
-
+def _fetch_feed() -> list[dict]:
     seen_titles = set()
     items = []
 
-    for ticker in company_name:
+    for source in company_name:
         try:
-            raw = yf.Search(ticker,news_count=20).news or []
-        except Exception as e:
-            print(f"Error fetching news for {ticker}: {e}")
+            raw = yf.Search(source, news_count=_NEWS_PER_SOURCE).news or []
+        except Exception:
+            logger.warning("Could not fetch market headlines for %s", source)
             continue
 
-        for entry in raw:
+        for entry in raw[:_NEWS_PER_SOURCE]:
             fields = _extract_fields(entry)
             title = fields["title"]
             if not title or title in seen_titles:
@@ -71,6 +71,39 @@ def fetch_raw_news(limit: int = 15) -> list:
     # Sort newest first. Missing timestamps sort last rather than crashing.
     items.sort(key=lambda i: i["published"] or 0, reverse=True)
 
-    result = items[:limit]
-    news_cache.set(cache_key, result)
-    return result
+    return items[:NEWS_MAX_LIMIT]
+
+
+def _get_feed() -> list[dict]:
+    global _news_inflight
+
+    with _news_lock:
+        cached = news_cache.get(_FEED_KEY)
+        if cached is not None:
+            return cached
+        flight = _news_inflight
+        if flight is None:
+            flight = _news_inflight = Future()
+            fetch_feed = True
+        else:
+            fetch_feed = False
+
+    if not fetch_feed:
+        return flight.result()
+
+    try:
+        feed = _fetch_feed()
+        if feed:
+            news_cache.set(_FEED_KEY, feed)
+        flight.set_result(feed)
+        return feed
+    except BaseException as exc:
+        flight.set_exception(exc)
+        raise
+    finally:
+        with _news_lock:
+            _news_inflight = None
+
+
+def fetch_raw_news(limit: int = 15) -> list[dict]:
+    return _get_feed()[:limit]

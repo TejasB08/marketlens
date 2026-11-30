@@ -1,16 +1,13 @@
 from threading import Lock
-from time import monotonic
 
 import yfinance as yf
 import pandas as pd
-from app.utils.cache import stock_cache
+from app.utils.cache import SimpleCache, stock_cache
 
 
-_WATCHLIST_FAILURE_TTL = 30
-_WATCHLIST_FAILURE_LIMIT = 512
 _WATCHLIST_MAX_INFLIGHT = 4
 _watchlist_lock = Lock()
-_watchlist_failures: dict[str, float] = {}
+_watchlist_failures = SimpleCache(ttl_seconds=30, max_entries=512)
 _watchlist_inflight: set[str] = set()
 
 
@@ -69,9 +66,7 @@ def _get_watchlist_stock_data(ticker: str, period: str) -> dict | None:
         cached = stock_cache.get(cache_key)
         if cached is not None:
             return cached
-        deadline = _watchlist_failures.pop(cache_key, None)
-        if deadline is not None and deadline > monotonic():
-            _watchlist_failures[cache_key] = deadline
+        if _watchlist_failures.get(cache_key) is True:
             return None
         if cache_key in _watchlist_inflight or len(_watchlist_inflight) >= _WATCHLIST_MAX_INFLIGHT:
             return None
@@ -82,9 +77,7 @@ def _get_watchlist_stock_data(ticker: str, period: str) -> dict | None:
         data = get_stock_data(ticker, period)
         if data is None:
             with _watchlist_lock:
-                if len(_watchlist_failures) >= _WATCHLIST_FAILURE_LIMIT:
-                    del _watchlist_failures[next(iter(_watchlist_failures))]
-                _watchlist_failures[cache_key] = monotonic() + _WATCHLIST_FAILURE_TTL
+                _watchlist_failures.set(cache_key, True)
         return data
     finally:
         with _watchlist_lock:

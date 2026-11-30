@@ -19,9 +19,10 @@ class WatchlistEnrichmentTests(unittest.TestCase):
         self.unavailable = set()
         self.history = pd.DataFrame({"Close": range(100, 160)})
         self.enterContext(patch.object(fetch, "stock_cache", SimpleCache()))
-        self.enterContext(patch.object(fetch, "_watchlist_failures", {}))
+        self.enterContext(patch.object(fetch, "_watchlist_failures", SimpleCache(
+            ttl_seconds=30, max_entries=512, clock=lambda: self.now,
+        )))
         self.enterContext(patch.object(fetch, "_watchlist_inflight", set()))
-        self.enterContext(patch.object(fetch, "monotonic", side_effect=lambda: self.now))
         self.enterContext(patch.object(fetch.yf, "Ticker", side_effect=self.provider_ticker))
 
     def provider_ticker(self, ticker):
@@ -63,6 +64,17 @@ class WatchlistEnrichmentTests(unittest.TestCase):
         self.now += 1
         self.assertIn(ticker, fetch.batch_fetch_stocks([ticker], watchlist=True))
         self.assertEqual(self.calls, {"quote": 2, "history": 2})
+
+    def test_negative_cache_capacity_evicts_lru_and_cleans_expired_entries(self):
+        cache = SimpleCache(ttl_seconds=30, max_entries=2, clock=lambda: self.now)
+        self.unavailable.update({"A.NS", "B.NS", "C.NS", "D.NS"})
+        with patch.object(fetch, "_watchlist_failures", cache):
+            fetch.batch_fetch_stocks(["A.NS", "B.NS", "A.NS", "C.NS", "A.NS", "B.NS"], watchlist=True)
+            self.assertEqual(self.calls, {"quote": 4, "history": 4})
+            self.assertEqual(list(cache._entries), ["A.NS_6mo", "B.NS_6mo"])
+            self.now += 30
+            fetch.batch_fetch_stocks(["D.NS"], watchlist=True)
+            self.assertEqual(list(cache._entries), ["D.NS_6mo"])
 
     def test_successful_public_lookup_is_reused_even_during_watchlist_cooldown(self):
         ticker = "SHARED.NS"

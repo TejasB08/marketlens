@@ -343,6 +343,34 @@ Leave Vite proxy debug tracing disabled during OAuth testing.
 
 MarketLens currently uses `yfinance` for market data retrieval. Data fetching is isolated within dedicated modules to keep provider-specific logic separate from the core application and simplify potential future integrations.
 
+### Market data caches
+
+Each backend worker has its own in-memory caches. The capacities below limit
+the number of entries. Actual memory use depends on the payload size, especially
+the historical DataFrames.
+
+| Cache | Entries per worker | TTL | Capacity rationale |
+| --- | ---: | ---: | --- |
+| Stock quotes and history | 512 | 5 minutes | Covers index snapshots, the NIFTY 50 scan, and commonly requested stocks and periods. |
+| Watchlist lookup failures | 512 | 30 seconds | Suppresses repeated misses across users and keeps retries short. |
+| Combined news feed | 1 | 10 minutes | Every requested limit uses the same feed. |
+
+Reads and writes remove expired entries in deadline order. When a cache is full,
+a write evicts the least recently used entry. Hits update recency. The TTL
+starts on write and hits do not extend it. An idle worker keeps expired entries
+until its next cache operation.
+
+`GET /api/v1/news` accepts `limit` from 1 to 50, with a default of 15. It serves a
+slice of up to 50 deduplicated headlines assembled from up to 20 results from
+each of the four configured sources. Concurrent misses within a worker share
+one fetch. A partial feed can be cached. If no headlines are available, the API
+returns `503` and the next request can try again.
+
+To verify locally, open `/api/v1/news?limit=5` then
+`/api/v1/news?limit=12` within ten minutes. The shorter response should be a
+prefix of the longer one when the same worker handles both requests.
+`/api/v1/news?limit=51` should return `422`.
+
 ## Machine Learning Experiments
 
 MarketLens also serves as a foundation for experimenting with machine learning on financial time-series data.
