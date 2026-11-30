@@ -24,57 +24,99 @@ async function until(check, description) {
   throw new Error('Timed out waiting for ' + description)
 }
 
-test('account controls, private watchlist and session expiration in the production UI', async () => {
+test('production account UI isolates old sessions and responses across two tabs', async () => {
   const profile = await mkdtemp(join(tmpdir(), 'marketlens-browser-'))
-  let account = null
   let logins = 0
+  let rotations = 0
+  let latestSession
   let watchlistReads = 0
-  let rejectWatchlist = false
   let failWatchlistRead = false
+  let foreignOwnerOnce = false
+  const sessions = new Map()
   const saved = new Map()
+  const rejected = []
+  const holds = new Map()
+  function holdNext(path) {
+    let seen, release
+    const started = new Promise(resolve => { seen = resolve })
+    const wait = new Promise(resolve => { release = resolve })
+    holds.set(path, { seen, wait })
+    return { started, release }
+  }
+  async function pause(path, data) {
+    const held = holds.get(path)
+    if (!held) return
+    holds.delete(path)
+    held.seen(data)
+    await held.wait
+  }
   const server = createServer(async (req, res) => {
     const path = new URL(req.url, 'http://localhost').pathname
     const send = (status, body) => {
-      res.writeHead(status, { 'Content-Type': 'application/json' })
+      res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
       res.end(JSON.stringify(body))
     }
-    const hasCsrf = req.headers['x-csrf-token'] === 'browser-fixture' && req.headers.origin === origin
+    const key = /(?:^|;\s*)marketlens_session=([^;]+)/.exec(req.headers.cookie ?? '')?.[1]
+    const session = sessions.get(key)
+    const account = session?.active ? session.user : null
+    const hasCsrf = account && req.headers['x-csrf-token'] === session.csrf
+    const reject = () => {
+      rejected.push(req.method + ' ' + path)
+      return send(403, {})
+    }
 
-    if (path === api + '/auth/session') return send(200, { user: account })
-    if (path === api + '/auth/google/login') {
-      const id = String(++logins)
-      account = { id, display_name: 'Test account ' + id }
-      saved.set(id, new Set())
-      res.writeHead(303, { Location: '/', 'Set-Cookie': 'marketlens_csrf=browser-fixture; Path=/; SameSite=Lax' })
+    if (path === api + '/auth/session') {
+      const data = account ? { user: account, csrf_token: session.csrf } : { user: null }
+      await pause('session', data)
+      return send(200, data)
+    }
+    if (path === api + '/auth/google/login' || path.startsWith('/fixture/switch/')) {
+      const redirect = path === api + '/auth/google/login'
+      const id = redirect ? String(++logins) : path.split('/').at(-1)
+      const nextKey = 'fixture-session-' + (++rotations)
+      const csrf = 'fixture-csrf-' + rotations
+      if (session) session.active = false
+      latestSession = { user: { id, display_name: 'Test account ' + id }, csrf, active: true }
+      sessions.set(nextKey, latestSession)
+      if (!saved.has(id)) saved.set(id, new Set())
+      const cookies = [
+        'marketlens_session=' + nextKey + '; Path=/; HttpOnly; SameSite=Lax',
+        // A legacy cookie may survive an upgrade. It must not authorize a stale tab.
+        'marketlens_csrf=' + csrf + '; Path=/; SameSite=Lax',
+      ]
+      res.writeHead(redirect ? 303 : 204, { Location: '/', 'Set-Cookie': cookies })
       return res.end()
     }
     if (path === api + '/auth/logout') {
-      if (!hasCsrf) return send(403, {})
-      account = null
-      res.writeHead(204, { 'Set-Cookie': 'marketlens_csrf=; Path=/; Max-Age=0' })
+      if (req.headers.origin !== origin || (account && !hasCsrf)) return reject()
+      if (session) session.active = false
+      res.writeHead(204)
       return res.end()
     }
     if (path.startsWith(api + '/watchlist')) {
-      if (!account || rejectWatchlist) {
-        account = null
-        return send(401, {})
-      }
+      if (!account) return send(401, {})
       const entries = saved.get(account.id)
       if (req.method === 'GET') {
+        if (!hasCsrf) return reject()
         watchlistReads += 1
         if (failWatchlistRead) {
           failWatchlistRead = false
           return send(503, {})
         }
-        return send(200, { count: entries.size, tickers: [...entries].map(symbol => ({
+        const owner_id = foreignOwnerOnce ? 'foreign' : account.id
+        const symbols = foreignOwnerOnce ? ['FOREIGN.NS'] : [...entries]
+        foreignOwnerOnce = false
+        const data = { owner_id, count: symbols.length, tickers: symbols.map(symbol => ({
           ticker: symbol, current_price: null, change_percent: null,
-        })) })
+        })) }
+        await pause('watchlist', data)
+        return send(200, data)
       }
-      if (!hasCsrf) return send(403, {})
+      if (!hasCsrf || req.headers.origin !== origin) return reject()
       const symbol = decodeURIComponent(path.split('/').at(-1))
       if (req.method === 'POST') entries.add(symbol)
       if (req.method === 'DELETE') entries.delete(symbol)
-      return send(200, {})
+      return send(200, { owner_id: account.id })
     }
     if (path === api + '/quote/' + ticker) {
       return send(200, { ticker, current_price: 100, change_percent: 1, indicators: { rsi: 45 } })
@@ -104,7 +146,7 @@ test('account controls, private watchlist and session expiration in the producti
   ], { stdio: 'ignore', windowsHide: true })
   let browserError
   browser.on('error', error => { browserError = error })
-  let socket
+  const sockets = []
   try {
     const debugPort = await until(async () => {
       if (browserError) throw browserError
@@ -114,43 +156,53 @@ test('account controls, private watchlist and session expiration in the producti
         if (error.code !== 'ENOENT') throw error
       }
     }, 'the browser debugger')
-    const pages = await (await fetch('http://127.0.0.1:' + debugPort + '/json/list')).json()
-    socket = new WebSocket(pages.find(page => page.type === 'page').webSocketDebuggerUrl)
-    await once(socket, 'open')
-    let sequence = 0
-    const cdp = (method, params) => new Promise((resolveCommand, rejectCommand) => {
-      const id = ++sequence
-      const listener = event => {
-        const message = JSON.parse(event.data)
-        if (message.id !== id) return
-        socket.removeEventListener('message', listener)
-        if (message.error) rejectCommand(new Error(message.error.message))
-        else resolveCommand(message.result)
+    const pages = () => fetch('http://127.0.0.1:' + debugPort + '/json/list').then(response => response.json())
+    async function connectPage(targetId) {
+      const page = await until(async () => (await pages()).find(
+        entry => entry.type === 'page' && (!targetId || entry.id === targetId),
+      ), 'the page target')
+      const socket = new WebSocket(page.webSocketDebuggerUrl)
+      sockets.push(socket)
+      await once(socket, 'open')
+      let sequence = 0
+      const cdp = (method, params) => new Promise((resolveCommand, rejectCommand) => {
+        const id = ++sequence
+        const listener = event => {
+          const message = JSON.parse(event.data)
+          if (message.id !== id) return
+          socket.removeEventListener('message', listener)
+          if (message.error) rejectCommand(new Error(message.error.message))
+          else resolveCommand(message.result)
+        }
+        socket.addEventListener('message', listener)
+        socket.send(JSON.stringify({ id, method, params }))
+      })
+      const evaluate = async expression => {
+        const result = await cdp('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true })
+        if (result.exceptionDetails) throw new Error(result.exceptionDetails.text)
+        return result.result.value
       }
-      socket.addEventListener('message', listener)
-      socket.send(JSON.stringify({ id, method, params }))
-    })
-    const evaluate = async expression => {
-      const result = await cdp('Runtime.evaluate', { expression, returnByValue: true })
-      if (result.exceptionDetails) throw new Error(result.exceptionDetails.text)
-      return result.result.value
-    }
-    const see = text => until(
-      () => evaluate('document.body?.innerText.includes(' + JSON.stringify(text) + ')'), text,
-    )
-    const click = text => until(
-      () => evaluate('(() => { const target = [...document.querySelectorAll("button, a")].find('
-        + 'el => el.textContent.trim() === ' + JSON.stringify(text) + '); '
-        + 'if (!target || target.disabled) return false; target.click(); return true })()'),
-      text + ' to be enabled',
-    )
-    const search = async () => {
-      await evaluate('const input = document.querySelector("input"); '
-        + 'Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, '
-        + JSON.stringify(ticker) + '); input.dispatchEvent(new Event("input", {bubbles:true}));')
-      await click('Search')
-    }
+      const see = text => until(
+        () => evaluate('document.body?.innerText.includes(' + JSON.stringify(text) + ')'), text,
+      )
+      const click = text => until(
+        () => evaluate('(() => { const target = [...document.querySelectorAll("button, a")].find('
+          + 'el => el.textContent.trim() === ' + JSON.stringify(text) + '); '
+          + 'if (!target || target.disabled) return false; target.click(); return true })()'),
+        text + ' to be enabled',
+      )
+      const search = async () => {
+        await evaluate('(() => { const input = document.querySelector("input"); '
+          + 'Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, '
+          + JSON.stringify(ticker) + '); input.dispatchEvent(new Event("input", {bubbles:true})); })()')
+        await click('Search')
+      }
 
+      await cdp('Network.enable')
+      await cdp('Network.setCacheDisabled', { cacheDisabled: true })
+      return { cdp, evaluate, see, click, search }
+    }
+    const { cdp, evaluate, see, click, search } = await connectPage()
     await cdp('Page.navigate', { url: origin + '/?auth=failed' })
     await see('Google sign-in failed. Please try again.')
     await see('Sign in with Google to save stocks')
@@ -188,16 +240,104 @@ test('account controls, private watchlist and session expiration in the producti
     await see('Test account 2')
     await see('No stocks yet.')
     assert(saved.get('1').has(ticker))
+    const { targetId } = await cdp('Target.createTarget', { url: 'about:blank', background: true })
+    const second = await connectPage(targetId)
+    await second.cdp('Page.navigate', { url: origin + '/' })
+    await second.see('Test account 2')
+    await see('No stocks yet.')
+    const switchInSecond = async (id, announce = false) => {
+      const route = JSON.stringify('/fixture/switch/' + id)
+      assert.equal(await second.evaluate('fetch(' + route + ', {method:"POST"}).then(r => r.status)'), 204)
+      if (announce) {
+        await second.cdp('Page.navigate', { url: origin + '/' })
+        await second.see('Test account ' + id)
+      }
+    }
+
     await search()
     await see('+ Add to Watchlist')
+    await switchInSecond('3')
+    await click('+ Add to Watchlist')
+    await see('Test account 3')
+    assert(!saved.get('3').has(ticker))
+    assert(rejected.includes('POST ' + api + '/watchlist/' + ticker))
+
     await click('+ Add to Watchlist')
     await see('Added to Watchlist')
-    rejectWatchlist = true
+    saved.set('4', new Set([ticker]))
+    await switchInSecond('4')
     await remove()
+    await see('Test account 4')
+    assert(saved.get('4').has(ticker))
+    assert(rejected.includes('DELETE ' + api + '/watchlist/' + ticker))
+
+    await switchInSecond('5')
+    await click('Sign out')
+    await see('Test account 5')
+    assert(latestSession.active)
+    assert(rejected.includes('POST ' + api + '/auth/logout'))
+
+    const asideContains = text => evaluate('document.querySelector("aside")?.innerText.includes('
+      + JSON.stringify(text) + ')')
+    await evaluate('window.privateMarkers = []; new MutationObserver(() => { '
+      + 'window.privateMarkers.push(document.querySelector("aside")?.innerText); '
+      + '}).observe(document.querySelector("aside"), {subtree:true, childList:true, characterData:true});')
+
+    // A response with mismatched ownership is invalid even when no tab has signaled a change.
+    foreignOwnerOnce = true
+    await click('+ Add to Watchlist')
+    await see('Added to Watchlist')
+    assert(!await evaluate('window.privateMarkers.some(text => text.includes("FOREIGN.NS"))'))
+
+    saved.get('5').add('OLDACCOUNT.NS')
+    const switchedRead = holdNext('watchlist')
+    await remove()
+    const switchedData = await switchedRead.started
+    assert.equal(switchedData.owner_id, '5')
+    assert(switchedData.tickers.some(row => row.ticker === 'OLDACCOUNT.NS'))
+    saved.set('6', new Set(['NEWACCOUNT.NS']))
+    await switchInSecond('6', true)
+    await see('Test account 6')
+    await see('NEWACCOUNT.NS')
+    assert(!await asideContains(ticker))
+    switchedRead.release()
+    await delay(100)
+    assert(await asideContains('NEWACCOUNT.NS'))
+    assert(!await evaluate('window.privateMarkers.some(text => text.includes("OLDACCOUNT.NS"))'))
+
+    const rotatedRead = holdNext('watchlist')
+    await click('+ Add to Watchlist')
+    const oldData = await rotatedRead.started
+    assert.equal(oldData.owner_id, '6')
+    assert(oldData.tickers.some(row => row.ticker === ticker))
+    const previousCsrf = latestSession.csrf
+    saved.set('6', new Set(['NEWSESSION.NS']))
+    await switchInSecond('6', true)
+    await see('NEWSESSION.NS')
+    assert.notEqual(latestSession.csrf, previousCsrf)
+    rotatedRead.release()
+    await delay(100)
+    assert(await asideContains('NEWSESSION.NS'))
+    assert(!await asideContains('NEWACCOUNT.NS'))
+    assert(!await asideContains(ticker))
+
+    latestSession.active = false
+    const expiredPoll = holdNext('session')
+    await evaluate('window.dispatchEvent(new Event("focus"))')
+    assert.deepEqual(await expiredPoll.started, { user: null })
+    await switchInSecond('7', true)
+    await see('Test account 7')
+    expiredPoll.release()
+    await delay(100)
+    assert(await asideContains('Test account 7'))
+    assert(!await asideContains('NEWSESSION.NS'))
+
+    // The same broadcast sent after logout clears both tabs.
+    await second.click('Sign out')
     await see('Sign in to add to watchlist')
-    assert.equal(await evaluate('document.querySelector("[aria-label=\\"Remove RELIANCE.NS\\"]")'), null)
+    await second.see('Sign in with Google to save stocks')
   } finally {
-    socket?.close()
+    for (const socket of sockets) socket.close()
     if (browser.pid && browser.exitCode === null) {
       const exited = once(browser, 'exit')
       browser.kill()

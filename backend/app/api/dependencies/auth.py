@@ -66,11 +66,14 @@ def require_same_origin(request: Request, settings: AuthSettings) -> None:
         raise HTTPException(status_code=403, detail="Request origin rejected.")
 
 
-def verify_csrf(request: Request, settings: AuthSettings, session: AuthenticatedSession) -> None:
-    require_same_origin(request, settings)
-    supplied = request.headers.get("X-CSRF-Token", "")
+def verify_csrf_token(supplied: str, session: AuthenticatedSession) -> None:
     if not supplied.isascii() or not hmac.compare_digest(supplied, session.csrf):
         raise HTTPException(status_code=403, detail="CSRF validation failed.")
+
+
+def verify_csrf(request: Request, settings: AuthSettings, session: AuthenticatedSession) -> None:
+    require_same_origin(request, settings)
+    verify_csrf_token(request.headers.get("X-CSRF-Token", ""), session)
 
 
 def require_csrf_session(

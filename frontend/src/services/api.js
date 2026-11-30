@@ -4,14 +4,8 @@ const BASE_URL = '/api/v1'
 
 export const GOOGLE_LOGIN_URL = `${BASE_URL}/auth/google/login`
 
-function csrfConfig() {
-  const cookieName = window.location.protocol === 'https:'
-    ? '__Host-marketlens_csrf'
-    : 'marketlens_csrf'
-  const prefix = `${cookieName}=`
-  const cookie = document.cookie.split(';').map(value => value.trim())
-    .find(value => value.startsWith(prefix))
-  return { headers: { 'X-CSRF-Token': cookie?.slice(prefix.length) ?? '' } }
+function csrfConfig(csrfToken) {
+  return { headers: { 'X-CSRF-Token': csrfToken } }
 }
 
 export const getSession = async (signal) => {
@@ -19,7 +13,7 @@ export const getSession = async (signal) => {
   return response.data
 }
 
-export const logout = () => axios.post(`${BASE_URL}/auth/logout`, null, csrfConfig())
+export const logout = (csrfToken) => axios.post(`${BASE_URL}/auth/logout`, null, csrfConfig(csrfToken))
 
 export const getQuote = async (ticker) => {
   const response = await axios.get(`${BASE_URL}/quote/${encodeURIComponent(ticker)}`)
@@ -61,17 +55,17 @@ export const getMarketNews = async (limit = 10) =>{
   return response.data
 }
 
-export const getWatchlist = async (signal) => {
-  const response = await axios.get(`${BASE_URL}/watchlist`, { signal })
+export const getWatchlist = async (csrfToken, signal) => {
+  const response = await axios.get(`${BASE_URL}/watchlist`, { ...csrfConfig(csrfToken), signal })
   return response.data
 }
 
-export const addToWatchlist = async (ticker) => {
-  const response = await axios.post(`${BASE_URL}/watchlist/${encodeURIComponent(ticker)}`, null, csrfConfig())
+export const addToWatchlist = async (ticker, csrfToken) => {
+  const response = await axios.post(`${BASE_URL}/watchlist/${encodeURIComponent(ticker)}`, null, csrfConfig(csrfToken))
   return response.data
 }
 
-export const removeFromWatchlist = async (ticker) => {
-  const response = await axios.delete(`${BASE_URL}/watchlist/${encodeURIComponent(ticker)}`, csrfConfig())
+export const removeFromWatchlist = async (ticker, csrfToken) => {
+  const response = await axios.delete(`${BASE_URL}/watchlist/${encodeURIComponent(ticker)}`, csrfConfig(csrfToken))
   return response.data
 }

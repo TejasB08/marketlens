@@ -267,7 +267,7 @@ For a signed-in user this returns `403` without the CSRF header. Then run the
 request with the CSRF header.
 
 ```js
-const csrf = document.cookie.match(/(?:^|;\s*)marketlens_csrf=([^;]+)/)?.[1]
+const { csrf_token: csrf } = await fetch('/api/v1/auth/session').then(response => response.json())
 await fetch('/api/v1/auth/logout', {
   method: 'POST',
   headers: {'X-CSRF-Token': csrf},
@@ -289,10 +289,21 @@ node --test --test-timeout=45000 tests/account-browser.test.mjs
 In production, use a separate Google OAuth web client, set `AUTH_PUBLIC_ORIGIN`
 to the HTTPS site origin, register that origin's `/api/v1/auth/google/callback`,
 and forward `/api` to FastAPI on the same browser origin. HTTPS enables Secure
-cookies with the `__Host-` prefix. For authenticated writes, send the readable
-`__Host-marketlens_csrf` cookie value in `X-CSRF-Token`; the browser sends the
-HttpOnly session cookie separately. Configure the reverse proxy and any request
-tracing to omit auth query strings, cookie headers, and OAuth request bodies.
+cookies with the `__Host-` prefix. React keeps the verified profile and
+`csrf_token` from `GET /api/v1/auth/session` together in memory. It sends that
+value in `X-CSRF-Token` for watchlist requests and logout. The server compares
+it with the session in the HttpOnly cookie. Watchlist responses include
+`owner_id` so the tab can check the response owner. Session polling never writes
+cookies. Logout revokes the verified session in the database, so its response
+cannot remove a cookie from a newer login.
+
+To check cross-tab behavior, open two tabs in the same browser profile and
+sign out in one, then sign in again with the same or a different account.
+The other tab should reload its verified account and watchlist without exposing
+the previous list. Check a watchlist write and sign-out after switching accounts.
+
+Configure the reverse proxy and any request tracing to omit auth query strings,
+cookie headers, CSRF headers, and auth request or response bodies.
 Leave Vite proxy debug tracing disabled during OAuth testing.
 
 ## Market Data Integration

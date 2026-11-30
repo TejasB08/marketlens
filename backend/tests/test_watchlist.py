@@ -47,6 +47,8 @@ class WatchlistTests(ApiTestCase):
         self.assertEqual(headers["cache-control"], "no-store")
         result = json.loads(body)
         self.assertEqual(result["count"], len(result["tickers"]))
+        user = auth_store.find_session_user(opaque_hash(identity[0]["__Host-marketlens_session"]))
+        self.assertEqual(result["owner_id"], str(user.id))
         return result["tickers"]
 
     def test_guest_cannot_access_any_watchlist_operation(self):
@@ -60,14 +62,19 @@ class WatchlistTests(ApiTestCase):
 
     def test_add_list_and_remove_are_normalized_and_idempotent(self):
         user = self.identity("watchlist-user")
-        self.assertEqual(self.mutate("POST", " m&m.ns ", user)[0], 200)
+        added = self.mutate("POST", " m&m.ns ", user)
+        self.assertEqual(added[0], 200)
+        owner = auth_store.find_session_user(opaque_hash(user[0]["__Host-marketlens_session"]))
+        self.assertEqual(json.loads(added[3])["owner_id"], str(owner.id))
         self.assertEqual(self.mutate("POST", "M&M.NS", user)[0], 200)
         items = self.items(user)
         self.assertEqual([item["ticker"] for item in items], ["M&M.NS"])
         self.assertIsNone(items[0]["current_price"])
         self.assertIsNone(items[0]["rsi"])
         self.market_data.assert_called_once_with(["M&M.NS"])
-        self.assertEqual(self.mutate("DELETE", "m&m.ns", user)[0], 200)
+        removed = self.mutate("DELETE", "m&m.ns", user)
+        self.assertEqual(removed[0], 200)
+        self.assertEqual(json.loads(removed[3])["owner_id"], str(owner.id))
         self.assertEqual(self.mutate("DELETE", "M&M.NS", user)[0], 200)
         self.assertEqual(self.items(user), [])
 
@@ -103,6 +110,18 @@ class WatchlistTests(ApiTestCase):
             self.assertEqual(self.request("GET", self.endpoint, cookies=identity[0])[0], 401)
             for method in ("POST", "DELETE"):
                 self.assertEqual(self.mutate(method, "TCS.NS", identity)[0], 401)
+
+    def test_stale_tab_requests_cannot_use_the_new_cookie_for_either_account(self):
+        original = self.identity("original-account")
+        for username in ("switched-account", "original-account"):
+            with self.subTest(username=username):
+                latest = self.identity(username)
+                self.assertEqual(self.mutate("POST", "KEEP.NS", latest)[0], 200)
+                stale = (latest[0], original[1])
+                self.assertEqual(self.request("GET", self.endpoint, cookies=stale[0], headers=stale[1])[0], 403)
+                self.assertEqual(self.mutate("POST", "STALE.NS", stale)[0], 403)
+                self.assertEqual(self.mutate("DELETE", "KEEP.NS", stale)[0], 403)
+                self.assertEqual([row["ticker"] for row in self.items(latest)], ["KEEP.NS"])
 
     def test_rejects_malformed_tickers(self):
         user = self.identity("validation-user")

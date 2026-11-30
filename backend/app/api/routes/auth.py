@@ -12,7 +12,7 @@ from app.data import auth_store
 from app.schemas.auth_schema import SessionResponse
 from app.services.auth_service import (
     AUTH_PATH, CALLBACK_PATH, LOGIN_SECONDS, SESSION_SECONDS, InvalidGoogleLogin,
-    complete_google_login, csrf_token, logger, opaque_hash, start_google_login,
+    complete_google_login, logger, opaque_hash, start_google_login,
 )
 
 
@@ -54,12 +54,12 @@ def _set_cookie(
     response: Response, settings: AuthSettings, kind: str, value: str, max_age: int,
 ) -> None:
     response.set_cookie(cookie_name(settings, kind), value, max_age=max_age, path="/",
-                        secure=settings.secure_cookies, httponly=kind != "csrf", samesite="lax")
+                        secure=settings.secure_cookies, httponly=True, samesite="lax")
 
 
 def _clear_cookie(response: Response, settings: AuthSettings, kind: str) -> None:
     response.delete_cookie(cookie_name(settings, kind), path="/", secure=settings.secure_cookies,
-                           httponly=kind != "csrf", samesite="lax")
+                           httponly=True, samesite="lax")
 
 
 @router.get("/google/login", status_code=303, response_class=RedirectResponse)
@@ -118,21 +118,14 @@ def google_callback(request: Request, settings: AuthConfig) -> RedirectResponse:
     response = RedirectResponse(f"{settings.origin}/", status_code=303)
     _clear_cookie(response, settings, "oauth")
     _set_cookie(response, settings, "session", token, SESSION_SECONDS)
-    _set_cookie(response, settings, "csrf", csrf_token(token), SESSION_SECONDS)
     return response
 
 
-@router.get("/session", response_model=SessionResponse)
-def current_session(request: Request, response: Response, settings: AuthConfig,
-                    session: OptionalSession) -> SessionResponse:
+@router.get("/session", response_model=SessionResponse, response_model_exclude_unset=True)
+def current_session(session: OptionalSession) -> SessionResponse:
     if session is None:
-        if cookie_name(settings, "session") in request.cookies:
-            _clear_cookie(response, settings, "session")
-            _clear_cookie(response, settings, "csrf")
         return SessionResponse(user=None)
-    if request.cookies.get(cookie_name(settings, "csrf")) != session.csrf:
-        _set_cookie(response, settings, "csrf", session.csrf, SESSION_SECONDS)
-    return SessionResponse(user=session.user)
+    return SessionResponse(user=session.user, csrf_token=session.csrf)
 
 
 @router.post("/logout", status_code=204, response_class=Response)
@@ -145,8 +138,5 @@ def logout(request: Request, settings: AuthConfig, session: OptionalSession) -> 
             auth_store.revoke_session(session.token_hash)
         except (DatabaseConfigError, SQLAlchemyError):
             raise auth_unavailable() from None
-    response = Response(status_code=204)
-    _clear_cookie(response, settings, "session")
-    _clear_cookie(response, settings, "csrf")
-    _clear_cookie(response, settings, "oauth")
-    return response
+    # Revocation affects only the verified session. A late response must not clear a newer cookie.
+    return Response(status_code=204)
