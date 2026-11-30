@@ -1,3 +1,4 @@
+import logging
 from math import isfinite
 from numbers import Integral, Real
 from threading import Lock
@@ -7,6 +8,7 @@ import pandas as pd
 from app.utils.cache import SimpleCache, stock_cache
 
 
+logger = logging.getLogger(__name__)
 _WATCHLIST_MAX_INFLIGHT = 4
 _watchlist_lock = Lock()
 _watchlist_failures = SimpleCache(ttl_seconds=30, max_entries=512)
@@ -68,8 +70,8 @@ def get_stock_data(ticker: str, period: str = "6mo") -> dict | None:
         stock_cache.set(cache_key, result)
         return result
 
-    except Exception as e:
-        print(f"Error fetching data for {ticker}: {e}")
+    except Exception:
+        logger.warning("Could not retrieve stock data from the provider")
         return None
 
 

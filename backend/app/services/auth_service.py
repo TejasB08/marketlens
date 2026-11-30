@@ -67,7 +67,7 @@ def browser_binding(cookie: str | None, session_token: str | None) -> str | None
 def google_client(settings: AuthSettings) -> OAuth2Session:
     return OAuth2Session(
         settings.google_client_id, settings.google_client_secret,
-        scope="openid email profile", redirect_uri=f"{settings.origin}{CALLBACK_PATH}",
+        scope="openid email profile", redirect_uri=f"{settings.origin}{settings.root_path}{CALLBACK_PATH}",
         token_endpoint_auth_method="client_secret_post", code_challenge_method="S256",
     )
 

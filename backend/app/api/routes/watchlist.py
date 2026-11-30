@@ -6,6 +6,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from app.api.dependencies.auth import (
     AuthenticatedSession, require_csrf_session, require_session, verify_csrf_token,
 )
+from app.api.security import PrivateRoute
 from app.config import DatabaseConfigError
 from app.schemas.watchlist_schema import WatchlistMutationResponse, WatchlistResponseSchema
 from app.services.watchlist_service import (
@@ -13,7 +14,7 @@ from app.services.watchlist_service import (
 )
 
 
-router = APIRouter()
+router = APIRouter(route_class=PrivateRoute)
 Session = Annotated[AuthenticatedSession, Depends(require_session)]
 MutationSession = Annotated[AuthenticatedSession, Depends(require_csrf_session)]
 

@@ -170,8 +170,9 @@ use `localhost`, `5432`, `marketlens`, and `marketlens_user` for `DB_HOST`, `DB_
 Use UTF-8 and one `KEY=value` per line. Put comments on separate lines. Single
 or double quotes can preserve leading or trailing spaces. Values are literal,
 including `#` and `$`, with no interpolation or escape processing. Git ignores
-`.env`. Set the same five variables in the backend process environment for
-deployment. Each environment variable takes precedence over its file value.
+`.env`. In development, process environment variables take precedence over
+file values. With `MARKETLENS_ENV=production`, all settings come from the
+process environment.
 
 With the backend virtual environment active, run from `backend`:
 
@@ -222,7 +223,9 @@ npm run dev
 
 Open the local URL provided by Vite, typically `http://localhost:5173`.
 
-Ensure that the frontend API configuration points to the running backend and that any required CORS settings are configured.
+Open the app through Vite. The browser sends relative `/api` requests to Vite,
+which forwards them to FastAPI. This workflow uses a single browser origin and the
+API does not grant cross-origin access.
 
 ### Google sign-in and private watchlists
 
@@ -297,11 +300,8 @@ npm run build
 node --test --test-timeout=45000 tests/account-browser.test.mjs
 ```
 
-In production, use a separate Google OAuth web client, set `AUTH_PUBLIC_ORIGIN`
-to the HTTPS site origin, register that origin's `/api/v1/auth/google/callback`,
-and forward `/api` to FastAPI on the same browser origin. HTTPS enables Secure
-cookies with the `__Host-` prefix. React keeps the verified profile and
-`csrf_token` from `GET /api/v1/auth/session` together in memory. It sends that
+React keeps the verified profile and `csrf_token` from `GET /api/v1/auth/session`
+together in memory. It sends that
 value in `X-CSRF-Token` for watchlist requests and logout. The server compares
 it with the session in the HttpOnly cookie. Watchlist responses include
 `owner_id` so the tab can check the response owner. Session polling never writes
@@ -312,9 +312,6 @@ To check cross-tab behavior, open two tabs in the same browser profile and
 sign out in one, then sign in again with the same or a different account.
 The other tab should reload its verified account and watchlist without exposing
 the previous list. Check a watchlist write and sign-out after switching accounts.
-
-Configure the reverse proxy and any request tracing to omit auth query strings,
-cookie headers, CSRF headers, and auth request or response bodies.
 
 #### OAuth and logout overlap
 
@@ -338,6 +335,117 @@ session. If rolling back this backend release, stop its workers and restore
 the prior backend version before downgrading to
 `0001_accounts_and_watchlists`.
 Leave Vite proxy debug tracing disabled during OAuth testing.
+
+### Production authentication and proxy configuration
+
+Set the following values in the backend process and the migration job. Use a
+secret store to inject the real client secret and database password. Set the
+deployment mode in the process environment before starting the backend or
+running Alembic.
+
+```dotenv
+MARKETLENS_ENV=production
+AUTH_PUBLIC_ORIGIN=https://marketlens.example.com
+GOOGLE_CLIENT_ID=your_production_web_client_id
+GOOGLE_CLIENT_SECRET=your_injected_google_client_secret
+DB_HOST=db.example.com
+DB_PORT=5432
+DB_NAME=marketlens
+DB_USER=your_database_role
+DB_PASSWORD=your_injected_database_password
+DB_SSLMODE=verify-full
+DB_SSLROOTCERT=/run/certs/postgres-ca.pem
+```
+
+Use a separate Google OAuth web client and register the exact redirect URI
+`https://marketlens.example.com/api/v1/auth/google/callback`. The API checks the
+configured HTTPS origin and session-bound CSRF for authenticated mutations.
+HTTPS enables Secure, HttpOnly, SameSite=Lax, host-only cookies with the
+`__Host-` prefix. Production checks auth and database settings at startup.
+The settings check does not open a database connection.
+
+Serve the UI and `/api` on the same HTTPS origin. Bind Uvicorn to a private
+interface or socket and accept connections only from the ingress. If Uvicorn
+needs the forwarded scheme or client IP, enable `--proxy-headers` and set
+`--forwarded-allow-ips` to the expected proxy address or socket. Never set it
+to `*`. Disable proxy headers when they are unnecessary. Have ingress discard
+client-supplied forwarding headers and set its own values from the connection
+or from authenticated upstream proxies. OAuth redirects and mutation origin
+checks use `AUTH_PUBLIC_ORIGIN` regardless of inbound host or forwarding headers.
+See [FastAPI proxy configuration](https://fastapi.tiangolo.com/advanced/behind-a-proxy/).
+
+Leave `APP_ROOT_PATH` unset for the normal React deployment. For an API exposed
+under a prefix such as `/edge`, set `APP_ROOT_PATH=/edge` in the backend process,
+route that prefix to FastAPI, and register
+`https://marketlens.example.com/edge/api/v1/auth/google/callback` with Google.
+The application supplies the ASGI root path. Configure it here once. The
+callback returns the user to the site root. The existing React bundle requests
+`/api` at the site root, so continue to serve that route if using the bundle
+with a prefixed API.
+
+Production and any non-loopback database require `verify-full` and an absolute
+path to a trusted CA file. Supply the CA to both the app and Alembic and use a
+`DB_HOST` covered by the server certificate. The shared engine config verifies
+the certificate chain and hostname. Development PostgreSQL on `localhost`,
+`127.0.0.1`, or `::1` can continue without a CA. See
+[PostgreSQL certificate verification](https://www.postgresql.org/docs/17/libpq-ssl.html).
+
+Authentication and watchlist routes send `Cache-Control: no-store` and
+`Referrer-Policy: no-referrer` on responses, including redirects and errors.
+Keep authentication and watchlist caching disabled at every ingress layer.
+Uvicorn access logs retain the method, path and status. The application omits
+query strings from those log entries since Google sends the authorization code
+and state in the callback URL. Auth stage logs and private exception logs use
+sanitized details. Keep Uvicorn lifespan enabled. Startup rejects Uvicorn ASGI
+trace logging because its outer middleware can record the incoming query before
+application redaction. Keep library and wire-level HTTP debugging disabled.
+The CDN, ingress, hosting platform and request tracing services each need their
+own log settings.
+
+#### Production ingress limits
+
+Enforce limits at the shared ingress before forwarding requests to application
+workers. Use the client address established by the trusted proxy chain as the
+initial key. Apply the same policy to equivalent path forms, including prefixed
+and trailing-slash routes. Start with these suggested budgets and adjust them to
+observed latency, traffic and shared-IP usage.
+
+| Requests | Suggested starting limit per client IP | Rationale |
+| --- | --- | --- |
+| Google login initiation | 10 per minute, burst 5 | Each anonymous initiation writes to PostgreSQL and may clean up login attempts. A burst accommodates retries and several tabs. |
+| Google callback | 30 per minute, burst 10 | Allows retries or several users behind a shared address. The backend validates each single-use attempt. |
+| Screener scan and presets combined | 20 per minute, burst 5 | A cache miss can trigger work across the NIFTY 50 universe. |
+| Quote, history and news combined | 90 per minute, burst 30 | A normal dashboard loads several results in parallel. |
+| Watchlist reads and writes combined | 60 per minute, burst 15 | Account refreshes across tabs and writes against PostgreSQL can occur together. |
+
+Return `429` with `Retry-After` when a limit is exceeded. Monitor aggregate
+rates, rejected requests, upstream latency and database load. Verify legitimate
+use from corporate networks and shared NATs before tightening the limits.
+Use an ingress-wide capacity budget in addition to per-client limits to
+bound load from distributed traffic.
+
+#### Issue #12 infrastructure verification checklist
+
+- [ ] Verify browser HTTPS, same-origin UI and API routing, the exact Google
+  redirect URI, and Secure HttpOnly cookies. Exercise login, logout and
+  watchlist writes with valid and invalid origin and CSRF inputs.
+- [ ] Verify the backend cannot be reached directly, ingress overwrites
+  forwarding headers, and the configured proxy trust and API prefix match
+  the deployed topology.
+- [ ] Confirm CDN and ingress bypass caching for auth and watchlist responses
+  including redirects and errors. Check that a subsequent guest or second
+  account never receives the first account's response.
+- [ ] Inspect independent proxy, CDN, platform, error and tracing logs with
+  synthetic values. Omit OAuth query strings and sensitive request and
+  response headers and bodies, including `Cookie`, `Set-Cookie`,
+  `Authorization`, `X-CSRF-Token`, and OAuth redirect `Location` values.
+  Keep debug HTTP tracing disabled.
+- [ ] Mount the provider CA for both the runtime and migration job. Verify the
+  database connection check and `alembic current` in staging. Verify that
+  a wrong CA or a mismatched hostname fails without retrying with weaker TLS.
+- [ ] Apply shared ingress rate limits and confirm a healthy Google flow under
+  normal and shared-IP traffic, `429` with `Retry-After` above the limit,
+  and protection across all workers and route variants.
 
 ## Market Data Integration
 

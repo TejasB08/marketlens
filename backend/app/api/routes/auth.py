@@ -3,53 +3,21 @@ import hmac
 from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.responses import RedirectResponse
 from sqlalchemy.exc import SQLAlchemyError
-from starlette.datastructures import MutableHeaders
-from starlette.types import ASGIApp, Receive, Scope, Send
 
 from app.api.dependencies.auth import (
     AuthConfig, OptionalSession, auth_unavailable, cookie_name, require_same_origin, verify_csrf,
 )
+from app.api.security import PrivateRoute
 from app.config import AuthSettings, DatabaseConfigError
 from app.data import auth_store
 from app.schemas.auth_schema import SessionResponse
 from app.services.auth_service import (
-    AUTH_PATH, BROWSER_BINDING_SECONDS, CALLBACK_PATH, SESSION_SECONDS, InvalidGoogleLogin,
+    BROWSER_BINDING_SECONDS, SESSION_SECONDS, InvalidGoogleLogin,
     browser_binding, complete_google_login, csrf_token, logger, opaque_hash, start_google_login,
 )
 
 
-router = APIRouter(prefix="/auth", tags=["authentication"])
-
-
-class AuthResponseMiddleware:
-    """Redact OAuth access logs and keep private responses out of caches."""
-
-    def __init__(self, app: ASGIApp) -> None:
-        self.app = app
-
-    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        path = scope.get("path", "")
-        auth_path = path.startswith(f"{AUTH_PATH}/")
-        watchlist_path = path == "/api/v1/watchlist" or path.startswith("/api/v1/watchlist/")
-        if scope["type"] != "http" or not (auth_path or watchlist_path):
-            await self.app(scope, receive, send)
-            return
-
-        request_scope = scope
-        if auth_path:
-            request_scope = scope.copy()
-            scope["query_string"] = b""
-            if path != CALLBACK_PATH:
-                request_scope["query_string"] = b""
-
-        async def send_private(message):
-            if message["type"] == "http.response.start":
-                headers = MutableHeaders(scope=message)
-                headers["Cache-Control"] = "no-store"
-                headers["Referrer-Policy"] = "no-referrer"
-            await send(message)
-
-        await self.app(request_scope, receive, send_private)
+router = APIRouter(prefix="/auth", tags=["authentication"], route_class=PrivateRoute)
 
 
 def _set_cookie(
