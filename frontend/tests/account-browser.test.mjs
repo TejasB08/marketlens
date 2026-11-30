@@ -114,6 +114,12 @@ test('production account UI isolates old sessions and responses across two tabs'
       }
       if (!hasCsrf || req.headers.origin !== origin) return reject()
       const symbol = decodeURIComponent(path.split('/').at(-1))
+      if (req.method === 'POST' && !entries.has(symbol) && entries.size >= 25) {
+        return send(409, { detail: {
+          code: 'watchlist_limit_reached', limit: 25,
+          message: 'Your watchlist is full (25 stocks). Remove a stock before adding another.',
+        } })
+      }
       if (req.method === 'POST') entries.add(symbol)
       if (req.method === 'DELETE') entries.delete(symbol)
       return send(200, { owner_id: account.id })
@@ -153,7 +159,7 @@ test('production account UI isolates old sessions and responses across two tabs'
       try {
         return (await readFile(join(profile, 'DevToolsActivePort'), 'utf8')).split(/\r?\n/)[0]
       } catch (error) {
-        if (error.code !== 'ENOENT') throw error
+        if (error.code !== 'ENOENT' && error.code !== 'EBUSY') throw error
       }
     }, 'the browser debugger')
     const pages = () => fetch('http://127.0.0.1:' + debugPort + '/json/list').then(response => response.json())
@@ -222,6 +228,13 @@ test('production account UI isolates old sessions and responses across two tabs'
     await see('No stocks yet.')
     await search()
     await see('+ Add to Watchlist')
+    const full = saved.get('1')
+    for (let index = 0; index < 25; index += 1) full.add('LIMIT' + index + '.NS')
+    await click('+ Add to Watchlist')
+    await see('Your watchlist is full (25 stocks). Remove a stock before adding another.')
+    assert.equal(full.size, 25)
+    assert(!full.has(ticker))
+    full.delete('LIMIT0.NS')
     await click('+ Add to Watchlist')
     await see('Added to Watchlist')
     await see('Unavailable')

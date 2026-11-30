@@ -3,13 +3,13 @@ import secrets
 from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 
-from sqlalchemy import update
+from sqlalchemy import func, insert, update
 from sqlalchemy.orm import sessionmaker
 
 from app.api.dependencies.auth import get_auth_settings
 from app.config import AuthSettings
 from app.data import auth_store, watchlist_store
-from app.data.models import AuthSession
+from app.data.models import AuthSession, WatchlistItem
 from app.main import app
 from app.services import watchlist_service
 from app.services.auth_service import csrf_token, opaque_hash
@@ -71,7 +71,7 @@ class WatchlistTests(ApiTestCase):
         self.assertEqual([item["ticker"] for item in items], ["M&M.NS"])
         self.assertIsNone(items[0]["current_price"])
         self.assertIsNone(items[0]["rsi"])
-        self.market_data.assert_called_once_with(["M&M.NS"])
+        self.market_data.assert_called_once_with(["M&M.NS"], watchlist=True)
         removed = self.mutate("DELETE", "m&m.ns", user)
         self.assertEqual(removed[0], 200)
         self.assertEqual(json.loads(removed[3])["owner_id"], str(owner.id))
@@ -105,7 +105,7 @@ class WatchlistTests(ApiTestCase):
         for identity, column in ((expired, "expires_at"), (revoked, "revoked_at")):
             token_hash = opaque_hash(identity[0]["__Host-marketlens_session"])
             self.connection.execute(update(AuthSession).where(AuthSession.token_hash == token_hash).values(
-                {column: datetime.now(timezone.utc) - timedelta(seconds=1)}
+                {column: func.now() - timedelta(seconds=1)}
             ))
             self.assertEqual(self.request("GET", self.endpoint, cookies=identity[0])[0], 401)
             for method in ("POST", "DELETE"):
@@ -122,6 +122,36 @@ class WatchlistTests(ApiTestCase):
                 self.assertEqual(self.mutate("POST", "STALE.NS", stale)[0], 403)
                 self.assertEqual(self.mutate("DELETE", "KEEP.NS", stale)[0], 403)
                 self.assertEqual([row["ticker"] for row in self.items(latest)], ["KEEP.NS"])
+
+    def test_25th_add_succeeds_full_list_rejects_new_stock_and_duplicate_is_idempotent(self):
+        user, other = self.identity("limit-user"), self.identity("other-limit-user")
+        for index in range(25):
+            self.assertEqual(self.mutate("POST", f"STOCK{index:02}.NS", user)[0], 200)
+        status, _, _, body = self.mutate("POST", "EXTRA.NS", user)
+        self.assertEqual(status, 409)
+        self.assertEqual(json.loads(body)["detail"]["code"], "watchlist_limit_reached")
+        self.assertEqual(json.loads(body)["detail"]["limit"], 25)
+        self.assertEqual(self.mutate("POST", "stock24.ns", user)[0], 200)
+        self.assertEqual(len(self.items(user)), 25)
+        self.assertEqual(self.mutate("POST", "EXTRA.NS", other)[0], 200)
+        self.assertEqual([row["ticker"] for row in self.items(other)], ["EXTRA.NS"])
+        self.assertEqual(self.mutate("DELETE", "STOCK00.NS", user)[0], 200)
+        self.assertEqual(self.mutate("POST", "EXTRA.NS", user)[0], 200)
+        self.assertEqual(len(self.items(user)), 25)
+
+    def test_oversized_existing_membership_stays_visible_and_removable(self):
+        user = self.identity("oversized-user")
+        owner = auth_store.find_session_user(opaque_hash(user[0]["__Host-marketlens_session"]))
+        tickers = [f"LEGACY{index:02}.NS" for index in range(30)]
+        self.connection.execute(insert(WatchlistItem), [
+            {"user_id": owner.id, "ticker": ticker} for ticker in tickers
+        ])
+        self.assertEqual([row["ticker"] for row in self.items(user)], tickers)
+        self.market_data.assert_called_once_with(tickers[:25], watchlist=True)
+        self.assertEqual(self.mutate("POST", "LEGACY29.NS", user)[0], 200)
+        self.assertEqual(self.mutate("POST", "EXTRA.NS", user)[0], 409)
+        self.assertEqual(self.mutate("DELETE", "LEGACY29.NS", user)[0], 200)
+        self.assertEqual([row["ticker"] for row in self.items(user)], tickers[:-1])
 
     def test_rejects_malformed_tickers(self):
         user = self.identity("validation-user")

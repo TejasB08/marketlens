@@ -260,6 +260,17 @@ the browser flow so the callback receives the same host-only cookie.
    logout succeeds. The homepage, search, and screener should remain usable.
    A guest request to `/api/v1/watchlist` returns `401`.
 
+A watchlist can save up to 25 stocks. Adding a new symbol at the limit returns
+`409` with code `watchlist_limit_reached`. Adding a symbol already on the list
+still succeeds. To verify the limit, save 25 distinct symbols, try one more,
+remove a symbol, then retry the add. Existing larger lists remain intact and
+removable.
+
+Each read can enrich up to the first 25 symbols in ticker order. All saved
+symbols stay visible, with unavailable prices when data is missing, the
+enrichment limit is reached, or the worker is busy. Watchlist lookups reuse
+cached quotes and history. Failed lookups cool down for 30 seconds per worker.
+
 To verify logout's CSRF enforcement directly, sign in again and use the same
 origin's browser console. First run
 `await fetch('/api/v1/auth/logout', {method: 'POST'}).then(r => r.status)`.

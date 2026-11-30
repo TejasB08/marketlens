@@ -1,9 +1,20 @@
+from threading import Lock
+from time import monotonic
+
 import yfinance as yf
 import pandas as pd
 from app.utils.cache import stock_cache
 
 
-def get_stock_data(ticker: str, period: str = "6mo") -> dict:
+_WATCHLIST_FAILURE_TTL = 30
+_WATCHLIST_FAILURE_LIMIT = 512
+_WATCHLIST_MAX_INFLIGHT = 4
+_watchlist_lock = Lock()
+_watchlist_failures: dict[str, float] = {}
+_watchlist_inflight: set[str] = set()
+
+
+def get_stock_data(ticker: str, period: str = "6mo") -> dict | None:
     """
     Fetches stock data from yfinance.
     ticker: e.g. "RELIANCE.NS"
@@ -52,7 +63,35 @@ def get_stock_data(ticker: str, period: str = "6mo") -> dict:
         return None
 
 
-def batch_fetch_stocks(tickers: list, period: str = "6mo") -> dict:
+def _get_watchlist_stock_data(ticker: str, period: str) -> dict | None:
+    cache_key = f"{ticker}_{period}"
+    with _watchlist_lock:
+        cached = stock_cache.get(cache_key)
+        if cached is not None:
+            return cached
+        deadline = _watchlist_failures.pop(cache_key, None)
+        if deadline is not None and deadline > monotonic():
+            _watchlist_failures[cache_key] = deadline
+            return None
+        if cache_key in _watchlist_inflight or len(_watchlist_inflight) >= _WATCHLIST_MAX_INFLIGHT:
+            return None
+        _watchlist_inflight.add(cache_key)
+
+    try:
+        # Recheck the shared cache inside get_stock_data before fetching.
+        data = get_stock_data(ticker, period)
+        if data is None:
+            with _watchlist_lock:
+                if len(_watchlist_failures) >= _WATCHLIST_FAILURE_LIMIT:
+                    del _watchlist_failures[next(iter(_watchlist_failures))]
+                _watchlist_failures[cache_key] = monotonic() + _WATCHLIST_FAILURE_TTL
+        return data
+    finally:
+        with _watchlist_lock:
+            _watchlist_inflight.remove(cache_key)
+
+
+def batch_fetch_stocks(tickers: list[str], period: str = "6mo", *, watchlist: bool = False) -> dict:
     """
     Fetches data for multiple tickers by looping over get_stock_data.
     Returns {ticker: data_dict}. Tickers that fail to fetch are
@@ -62,8 +101,9 @@ def batch_fetch_stocks(tickers: list, period: str = "6mo") -> dict:
     filter is fast even though this is a plain loop, not parallel.
     """
     results = {}
+    fetch_stock = _get_watchlist_stock_data if watchlist else get_stock_data
     for ticker in tickers:
-        data = get_stock_data(ticker, period=period)
+        data = fetch_stock(ticker, period=period)
         if data is not None:
             results[ticker] = data
     return results

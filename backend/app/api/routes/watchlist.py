@@ -9,7 +9,7 @@ from app.api.dependencies.auth import (
 from app.config import DatabaseConfigError
 from app.schemas.watchlist_schema import WatchlistMutationResponse, WatchlistResponseSchema
 from app.services.watchlist_service import (
-    add_to_watchlist, get_watchlist, normalize_ticker, remove_from_watchlist,
+    WATCHLIST_LIMIT, add_to_watchlist, get_watchlist, normalize_ticker, remove_from_watchlist,
 )
 
 
@@ -42,13 +42,19 @@ def view_watchlist(request: Request, session: Session) -> WatchlistResponseSchem
     return WatchlistResponseSchema(owner_id=session.user.id, count=len(tickers), tickers=tickers)
 
 
-@router.post("/watchlist/{ticker}")
+@router.post("/watchlist/{ticker}", responses={409: {"description": "Watchlist limit reached."}})
 def add_ticker(ticker: str, session: MutationSession) -> WatchlistMutationResponse:
     ticker = _validated_ticker(ticker)
     try:
-        add_to_watchlist(ticker, session.user.id)
+        added = add_to_watchlist(ticker, session.user.id)
     except (DatabaseConfigError, SQLAlchemyError):
         raise _database_unavailable() from None
+    if not added:
+        raise HTTPException(status_code=409, detail={
+            "code": "watchlist_limit_reached",
+            "limit": WATCHLIST_LIMIT,
+            "message": f"Your watchlist is full ({WATCHLIST_LIMIT} stocks). Remove a stock before adding another.",
+        })
     return WatchlistMutationResponse(owner_id=session.user.id, message=f"{ticker} added to watchlist")
 
 

@@ -175,7 +175,11 @@ export function useAccount() {
       if (isSessionRejection(error)) {
         retrySession()
       } else {
-        const message = `Could not ${action} ${ticker} ${action === "add" ? "to" : "from"} your watchlist.`
+        const detail = error.response?.data?.detail
+        const atLimit = error.response?.status === 409 && detail?.code === "watchlist_limit_reached"
+        const message = atLimit && typeof detail.message === "string"
+          ? detail.message
+          : `Could not ${action} ${ticker} ${action === "add" ? "to" : "from"} your watchlist.`
         setWatchlist(previous => ({ ...previous, mutationError: message }))
       }
     } finally {
