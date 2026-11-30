@@ -20,21 +20,25 @@ router = APIRouter(prefix="/auth", tags=["authentication"])
 
 
 class AuthResponseMiddleware:
-    """Keep OAuth query parameters out of the ASGI access log and auth responses out of caches."""
+    """Redact OAuth access logs and keep private responses out of caches."""
 
     def __init__(self, app: ASGIApp) -> None:
         self.app = app
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         path = scope.get("path", "")
-        if scope["type"] != "http" or not path.startswith(f"{AUTH_PATH}/"):
+        auth_path = path.startswith(f"{AUTH_PATH}/")
+        watchlist_path = path == "/api/v1/watchlist" or path.startswith("/api/v1/watchlist/")
+        if scope["type"] != "http" or not (auth_path or watchlist_path):
             await self.app(scope, receive, send)
             return
 
-        request_scope = scope.copy()
-        scope["query_string"] = b""
-        if path != CALLBACK_PATH:
-            request_scope["query_string"] = b""
+        request_scope = scope
+        if auth_path:
+            request_scope = scope.copy()
+            scope["query_string"] = b""
+            if path != CALLBACK_PATH:
+                request_scope["query_string"] = b""
 
         async def send_private(message):
             if message["type"] == "http.response.start":

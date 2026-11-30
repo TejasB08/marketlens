@@ -1,26 +1,30 @@
-DEFAULT_USER = "local_user"  # placeholder until auth exists
+from uuid import UUID
+
+from sqlalchemy import delete, select
+from sqlalchemy.dialects.postgresql import insert
+
+from app.data.db import get_session_factory
+from app.data.models import WatchlistItem
 
 
-class WatchlistStore:
-    """
-    In-memory watchlist, keyed by user_id.
-    Today everything uses DEFAULT_USER since there's no auth yet —
-    but keying by user_id now means swapping in real users later is
-    a one-line change in how user_id gets resolved, not a rewrite
-    of this class's shape.
-    """
-
-    def __init__(self):
-        self.watchlists = {}  # user_id -> set of tickers
-
-    def add(self, ticker: str, user_id: str = DEFAULT_USER):
-        self.watchlists.setdefault(user_id, set()).add(ticker)
-
-    def remove(self, ticker: str, user_id: str = DEFAULT_USER):
-        self.watchlists.get(user_id, set()).discard(ticker)
-
-    def get_all(self, user_id: str = DEFAULT_USER) -> list:
-        return sorted(self.watchlists.get(user_id, set()))
+def add_ticker(user_id: UUID, ticker: str) -> None:
+    statement = insert(WatchlistItem).values(user_id=user_id, ticker=ticker)
+    with get_session_factory().begin() as session:
+        session.execute(statement.on_conflict_do_nothing(
+            index_elements=[WatchlistItem.user_id, WatchlistItem.ticker],
+        ))
 
 
-watchlist_store = WatchlistStore()
+def remove_ticker(user_id: UUID, ticker: str) -> None:
+    with get_session_factory().begin() as session:
+        session.execute(delete(WatchlistItem).where(
+            WatchlistItem.user_id == user_id, WatchlistItem.ticker == ticker,
+        ))
+
+
+def list_tickers(user_id: UUID) -> list[str]:
+    with get_session_factory()() as session:
+        statement = select(WatchlistItem.ticker).where(
+            WatchlistItem.user_id == user_id,
+        ).order_by(WatchlistItem.ticker)
+        return list(session.scalars(statement))

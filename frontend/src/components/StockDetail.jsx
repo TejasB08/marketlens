@@ -1,48 +1,35 @@
 import { useEffect, useState } from "react"
 import { LineChart, Line, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid } from "recharts"
-import { getQuote, getHistory, addToWatchlist } from "../services/api"
+import { getQuote, getHistory } from "../services/api"
+import { GoogleSignIn } from "./AuthControls"
 
-function StockDetail({ ticker, onStockAdded }) {
+function StockDetail({ ticker, account }) {
   const [data, setData] = useState(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState(null)
   const [history, setHistory] = useState(null)
-  const [watchlistStatus, setWatchlistStatus] = useState("idle")
-
-  const handleAddToWatchlist = async () => {
-  setWatchlistStatus("adding")
-  try {
-  await addToWatchlist(data.ticker)
-  setWatchlistStatus("added")
-  if (onStockAdded) onStockAdded() // Notify parent component to refresh watchlist
-  }
-  catch(err){
-    console.error("Watchlist error details:", err);
-    setWatchlistStatus("error")}
-  }
+  const { status, user, watchlist, changeWatchlist, pendingTicker, signingOut } = account
+  const added = watchlist.items.some(stock => stock.ticker === ticker)
+  const watchlistBusy = Boolean(pendingTicker) || watchlist.status === "loading" || signingOut
 
   useEffect(() => {
-    if (!ticker) return
-
-    setLoading(true)
-    setError(null)
-    setData(null)
-    setHistory(null)
-    setWatchlistStatus("idle")
-
+    let active = true
     getQuote(ticker)
       .then(result => {
+        if (!active) return
         setData(result)
         setLoading(false)
         return getHistory(ticker)
       })
-      .then(histResult => {
-        setHistory(histResult)
+      .then(result => {
+        if (active) setHistory(result)
       })
-      .catch(err => {
+      .catch(() => {
+        if (!active) return
         setError("Could not find stock. Please check the ticker symbol.")
         setLoading(false)
       })
+    return () => { active = false }
   }, [ticker])
 
   if (loading) return <p>Loading {ticker}...</p>
@@ -60,23 +47,19 @@ function StockDetail({ ticker, onStockAdded }) {
         </p>
         <p style={{ color: "#666" }}>Volume: {data.volume?.toLocaleString()}</p>
       </div>
-      {/* Watchlist Button Section */}
-      <button
-        onClick={handleAddToWatchlist}
-        disabled={watchlistStatus === "adding" || watchlistStatus === "added"}
-        style={{ 
-          padding: "8px 16px",
-          borderRadius: "6px",
-          border: "1px solid #0066cc",
-          background: watchlistStatus === "added" ? "#e6f0ff" : "white",
-          color: "#0066cc", cursor: "pointer"
-        }}
+      {status === "ready" && !user && <GoogleSignIn>Sign in to add to watchlist</GoogleSignIn>}
+      {user && (
+        <button
+          onClick={() => changeWatchlist(data.ticker, "add")}
+          disabled={watchlistBusy || added}
+          style={{
+            padding: "8px 16px", borderRadius: "6px", border: "1px solid #0066cc",
+            background: added ? "#e6f0ff" : "white", color: "#0066cc", cursor: "pointer",
+          }}
         >
-          {watchlistStatus === "added" ? "✓ Added to Watchlist" : "+ Add to Watchlist"}
+          {added ? "✓ Added to Watchlist" : pendingTicker === ticker ? "Saving..." : "+ Add to Watchlist"}
         </button>
-        {watchlistStatus === "error" && (
-          <p style={{ color: "red" }}>Could not add to watchlist.</p>
-        )}
+      )}
 
       {/* Indicators Section */}
       <div>

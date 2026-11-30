@@ -224,7 +224,7 @@ Open the local URL provided by Vite, typically `http://localhost:5173`.
 
 Ensure that the frontend API configuration points to the running backend and that any required CORS settings are configured.
 
-### Test Google sign-in locally
+### Google sign-in and private watchlists
 
 In Google Cloud Console, configure Google Auth Platform branding, audience, and
 the sign-in scopes `openid`, `email`, and `profile`. If the app is external and in
@@ -247,27 +247,44 @@ GOOGLE_CLIENT_SECRET=your_google_client_secret
 Apply the database migration and start FastAPI and Vite. Use `localhost` throughout
 the browser flow so the callback receives the same host-only cookie.
 
-1. Visit `http://localhost:5173/api/v1/auth/session` to confirm the guest response
-   is `{"user":null}`.
-2. Visit `http://localhost:5173/api/v1/auth/google/login` and finish Google's sign-in.
-   A successful callback redirects to `/`. A failed callback redirects to `/?auth=failed`.
-   React sign-in controls are a later milestone.
-3. Visit `/api/v1/auth/session` on the same origin and verify that the response
-   contains only the user ID and profile fields. In DevTools, confirm the session
-   cookie is HttpOnly and SameSite=Lax.
-4. In the same origin's browser console, first run
-   `await fetch('/api/v1/auth/logout', {method: 'POST'}).then(r => r.status)`.
-   For a signed-in user this returns `403` without the CSRF header. Then run:
+1. Open `http://localhost:5173` as a guest. Confirm the market overview and search
+   are available and the sidebar prompts you to sign in to save stocks.
+2. Select **Sign in with Google** and complete Google's sign-in. The account name
+   and your private watchlist should appear in the sidebar. A rejected login
+   displays a sign-in error and lets you try again.
+3. Search for `RELIANCE.NS`, open it, and select **Add to Watchlist**. Reload the
+   page or restart FastAPI and confirm the ticker remains. Open another browser
+   profile and sign in with a second account to verify the lists are independent.
+   Remove the ticker using the sidebar and confirm the detail button can save it again.
+4. Select **Sign out**. The account and saved rows should clear immediately after
+   logout succeeds. The homepage, search, and screener should remain usable.
+   A guest request to `/api/v1/watchlist` returns `401`.
 
-   ```js
-   const csrf = document.cookie.match(/(?:^|;\s*)marketlens_csrf=([^;]+)/)?.[1]
-   await fetch('/api/v1/auth/logout', {
-     method: 'POST',
-     headers: {'X-CSRF-Token': csrf},
-   }).then(r => r.status)
-   ```
+To verify logout's CSRF enforcement directly, sign in again and use the same
+origin's browser console. First run
+`await fetch('/api/v1/auth/logout', {method: 'POST'}).then(r => r.status)`.
+For a signed-in user this returns `403` without the CSRF header. Then run the
+request with the CSRF header.
 
-   Expect `204`, then confirm `/api/v1/auth/session` returns the guest response.
+```js
+const csrf = document.cookie.match(/(?:^|;\s*)marketlens_csrf=([^;]+)/)?.[1]
+await fetch('/api/v1/auth/logout', {
+  method: 'POST',
+  headers: {'X-CSRF-Token': csrf},
+}).then(r => r.status)
+```
+
+Expect `204`, then confirm `/api/v1/auth/session` returns the guest response.
+
+To run the frontend browser regression test with a mocked same-origin API, use
+Node 24 and Chromium. The test uses Edge by default on Windows. Set
+`MARKETLENS_TEST_BROWSER` to another Chromium executable if needed. Run from
+`frontend`.
+
+```powershell
+npm run build
+node --test --test-timeout=45000 tests/account-browser.test.mjs
+```
 
 In production, use a separate Google OAuth web client, set `AUTH_PUBLIC_ORIGIN`
 to the HTTPS site origin, register that origin's `/api/v1/auth/google/callback`,

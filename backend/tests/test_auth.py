@@ -23,7 +23,46 @@ from app.main import app
 from app.services.auth_service import AUTH_PATH, CALLBACK_PATH, GOOGLE_KEYS, GOOGLE_TOKEN, SESSION_SECONDS
 
 
-class AuthTests(PostgreSQLTestCase):
+class ApiTestCase(PostgreSQLTestCase):
+    def request(self, method, path, *, query=None, cookies=None, headers=None):
+        async def send_request():
+            messages = []
+            incoming = dict(headers or {})
+            if cookies:
+                incoming["cookie"] = "; ".join(f"{key}={value}" for key, value in cookies.items())
+            scope = {
+                "type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": method,
+                "scheme": "https", "path": path, "raw_path": path.encode(),
+                "query_string": urlencode(query or {}).encode(),
+                "headers": [(name.lower().encode(), value.encode()) for name, value in incoming.items()],
+                "client": ("127.0.0.1", 9999), "server": ("marketlens.example.test", 443),
+            }
+
+            async def receive():
+                return {"type": "http.request", "body": b"", "more_body": False}
+
+            async def send(message):
+                messages.append(message)
+
+            await app(scope, receive, send)
+            if path.startswith(AUTH_PATH):
+                self.assertEqual(scope["query_string"], b"")
+            return messages
+
+        start, *body_events = asyncio.run(send_request())
+        response_headers = {key.decode(): value.decode() for key, value in start["headers"]}
+        response_cookies = SimpleCookie()
+        for key, value in start["headers"]:
+            if key == b"set-cookie":
+                response_cookies.load(value.decode())
+        body = b"".join(event.get("body", b"") for event in body_events)
+        if path.startswith(AUTH_PATH):
+            self.assertEqual(response_headers["cache-control"], "no-store")
+            self.assertEqual(response_headers["referrer-policy"], "no-referrer")
+        return start["status"], response_headers, response_cookies, body
+
+
+class AuthTests(ApiTestCase):
     origin = "https://marketlens.example.test"
     client_id = "fixture-client-id"
     subject = "google-subject-1"
@@ -89,43 +128,6 @@ class AuthTests(PostgreSQLTestCase):
         response.headers["Content-Type"] = "application/json"
         response.request = request
         return response
-
-    def request(self, method, path, *, query=None, cookies=None, headers=None):
-        async def send_request():
-            messages = []
-            incoming = dict(headers or {})
-            if cookies:
-                incoming["cookie"] = "; ".join(f"{key}={value}" for key, value in cookies.items())
-            scope = {
-                "type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": method,
-                "scheme": "https", "path": path, "raw_path": path.encode(),
-                "query_string": urlencode(query or {}).encode(),
-                "headers": [(name.lower().encode(), value.encode()) for name, value in incoming.items()],
-                "client": ("127.0.0.1", 9999), "server": ("marketlens.example.test", 443),
-            }
-
-            async def receive():
-                return {"type": "http.request", "body": b"", "more_body": False}
-
-            async def send(message):
-                messages.append(message)
-
-            await app(scope, receive, send)
-            if path.startswith(AUTH_PATH):
-                self.assertEqual(scope["query_string"], b"")
-            return messages
-
-        start, *body_events = asyncio.run(send_request())
-        response_headers = {key.decode(): value.decode() for key, value in start["headers"]}
-        response_cookies = SimpleCookie()
-        for key, value in start["headers"]:
-            if key == b"set-cookie":
-                response_cookies.load(value.decode())
-        body = b"".join(event.get("body", b"") for event in body_events)
-        if path.startswith(AUTH_PATH):
-            self.assertEqual(response_headers["cache-control"], "no-store")
-            self.assertEqual(response_headers["referrer-policy"], "no-referrer")
-        return start["status"], response_headers, response_cookies, body
 
     def start_login(self):
         status, headers, cookies, _ = self.request("GET", AUTH_PATH + "/google/login")
@@ -324,5 +326,4 @@ class AuthTests(PostgreSQLTestCase):
 
     def test_guest_can_use_public_api(self):
         self.assertEqual(self.request("GET", "/")[0], 200)
-        status, _, _, body = self.request("GET", "/api/v1/watchlist")
-        self.assertEqual((status, json.loads(body)), (200, {"count": 0, "tickers": []}))
+        self.assertEqual(self.request("GET", "/api/v1/watchlist")[0], 401)
