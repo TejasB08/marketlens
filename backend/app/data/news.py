@@ -1,5 +1,6 @@
 import logging
 from concurrent.futures import Future
+from datetime import datetime, timedelta, timezone
 from threading import Lock
 
 import yfinance as yf
@@ -8,6 +9,7 @@ from app.utils.cache import SimpleCache
 NEWS_MAX_LIMIT = 50
 _NEWS_PER_SOURCE = 20
 _FEED_KEY = "combined"
+_UNIX_EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
 news_cache = SimpleCache(ttl_seconds=600, max_entries=1)
 _news_lock = Lock()
 _news_inflight: Future[list[dict]] | None = None
@@ -16,6 +18,20 @@ logger = logging.getLogger(__name__)
 # Tickers whose Yahoo Finance news feed we pull from.
 # Keep this list short — every ticker here is a separate news fetch.
 company_name = ["Indian stock market","Reliance Industries","Infosis","TCS"]
+
+
+def _normalize_published(value: object) -> datetime | None:
+    try:
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            return _UNIX_EPOCH + timedelta(seconds=value)
+        if isinstance(value, str):
+            published = datetime.fromisoformat(value.strip())
+            if published.tzinfo is None:
+                return published.replace(tzinfo=timezone.utc)
+            return published.astimezone(timezone.utc)
+    except (ValueError, OverflowError):
+        pass
+    return None
 
 
 def _extract_fields(entry: dict) -> dict:
@@ -39,7 +55,9 @@ def _extract_fields(entry: dict) -> dict:
     if isinstance(provider, dict):
         publisher = provider.get("displayName") or publisher
 
-    published = content.get("providerPublishTime") or content.get("pubDate")
+    published = _normalize_published(content.get("providerPublishTime"))
+    if published is None:
+        published = _normalize_published(content.get("pubDate"))
 
     return {
         "title": title,
@@ -68,8 +86,8 @@ def _fetch_feed() -> list[dict]:
             seen_titles.add(title)
             items.append(fields)
 
-    # Sort newest first. Missing timestamps sort last rather than crashing.
-    items.sort(key=lambda i: i["published"] or 0, reverse=True)
+    # Stable sorting keeps source order for equal or missing timestamps.
+    items.sort(key=lambda item: (item["published"] is not None, item["published"]), reverse=True)
 
     return items[:NEWS_MAX_LIMIT]
 

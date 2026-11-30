@@ -2,6 +2,7 @@ import asyncio
 import json
 import unittest
 from concurrent.futures import Future, ThreadPoolExecutor
+from datetime import datetime, timezone
 from threading import Event
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -79,6 +80,64 @@ class NewsCacheTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual([item["title"] for item in result["results"]], ["Same headline", "Another headline"])
         self.assertEqual(provider.call_count, 4)
+
+    def test_mixed_timestamps_sort_in_utc_deduplicate_and_serialize(self):
+        feeds = [
+            [
+                {"title": "Missing first"},
+                {"title": "Integer epoch", "providerPublishTime": 1_704_153_600},
+                {"title": "Duplicate", "providerPublishTime": 0, "pubDate": "2024-01-02T06:00:00Z"},
+                {"title": "Malformed second", "providerPublishTime": "not a date"},
+            ],
+            [
+                {"content": {"title": "Fractional epoch", "providerPublishTime": 1_704_153_600.75}},
+                {"content": {"title": "UTC text", "pubDate": "2024-01-02T00:00:00Z"}},
+                {"content": {"title": "Offset text", "pubDate": "2024-01-02T05:30:00.5+05:30"}},
+                {"title": "Duplicate", "providerPublishTime": 1_704_153_700},
+            ],
+            [
+                {"title": "Crosses UTC date", "pubDate": "2024-01-02T01:00:00+02:00"},
+                {"title": "Naive UTC", "pubDate": "2024-01-01T23:59:00"},
+                {"title": "Valid fallback", "providerPublishTime": "broken", "pubDate": "2024-01-01T22:00:00Z"},
+                {"title": "Unsupported third", "pubDate": {"timestamp": 1}},
+            ],
+            [{"title": "Before epoch", "providerPublishTime": -1}],
+        ]
+
+        def search(source, news_count):
+            return SimpleNamespace(news=feeds[news.company_name.index(source)])
+
+        self.provider.side_effect = search
+        status, body = self.request("limit=50")
+        self.assertEqual(status, 200)
+        self.assertEqual(body["count"], 12)
+        self.assertEqual([(item["title"], item["published"]) for item in body["results"]], [
+            ("Fractional epoch", "Jan 02, 2024"),
+            ("Offset text", "Jan 02, 2024"),
+            ("Integer epoch", "Jan 02, 2024"),
+            ("UTC text", "Jan 02, 2024"),
+            ("Naive UTC", "Jan 01, 2024"),
+            ("Crosses UTC date", "Jan 01, 2024"),
+            ("Valid fallback", "Jan 01, 2024"),
+            ("Duplicate", "Jan 01, 1970"),
+            ("Before epoch", "Dec 31, 1969"),
+            ("Missing first", None),
+            ("Malformed second", None),
+            ("Unsupported third", None),
+        ])
+        self.assertEqual(news.news_cache.get("combined")[0]["published"], datetime(
+            2024, 1, 2, 0, 0, 0, 750000, tzinfo=timezone.utc,
+        ))
+        self.assertEqual(self.request("limit=2")[1]["results"], body["results"][:2])
+        self.assertEqual(self.provider.call_count, 4)
+
+    def test_unsupported_or_unrepresentable_timestamps_stay_missing(self):
+        for value in (None, "", "1704153600", "2024-02-30T12:00:00Z",
+                      "0001-01-01T00:00:00+01:00", float("nan"), float("inf"),
+                      -float("inf"), 10**100, True, False, ["2024-01-01"]):
+            with self.subTest(value=value):
+                self.assertIsNone(news._normalize_published(value))
+        self.assertEqual(news._normalize_published("2024-01-02"), datetime(2024, 1, 2, tzinfo=timezone.utc))
 
     def test_invalid_or_excessive_limits_are_rejected_before_provider_access(self):
         for query in ("limit=0", "limit=-1", "limit=51", "limit=10000", "limit=bogus"):

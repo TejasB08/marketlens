@@ -366,6 +366,17 @@ each of the four configured sources. Concurrent misses within a worker share
 one fetch. A partial feed can be cached. If no headlines are available, the API
 returns `503` and the next request can try again.
 
+News dates accept Unix seconds (including fractional seconds) and ISO 8601.
+Timezone offsets are converted to UTC before sorting and displaying dates.
+An ISO value without an offset is interpreted as UTC. Date-only values are
+interpreted as UTC midnight. Articles with no valid date follow dated articles
+in source order and return `published: null`. Deduplication still keeps the first
+item with a given title.
+
+An unchanged quote returns numeric `0` for `change_percent`. Missing or non-finite
+quote values and a zero previous close can make the change unavailable, which
+the API represents as `null`.
+
 To verify locally, open `/api/v1/news?limit=5` then
 `/api/v1/news?limit=12` within ten minutes. The shorter response should be a
 prefix of the longer one when the same worker handles both requests.

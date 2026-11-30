@@ -13,6 +13,7 @@ const browserPath = process.env.MARKETLENS_TEST_BROWSER
 const dist = resolve('dist')
 const api = '/api/v1'
 const ticker = 'RELIANCE.NS'
+const unavailableTicker = 'UNAVAILABLE.NS'
 
 async function until(check, description) {
   const deadline = Date.now() + 8000
@@ -125,12 +126,26 @@ test('production account UI isolates old sessions and responses across two tabs'
       return send(200, { owner_id: account.id })
     }
     if (path === api + '/quote/' + ticker) {
-      return send(200, { ticker, current_price: 100, change_percent: 1, indicators: { rsi: 45 } })
+      return send(200, { ticker, current_price: 100, change_percent: 0, indicators: { rsi: 45 } })
+    }
+    if (path === api + '/quote/' + unavailableTicker) {
+      return send(200, { ticker: unavailableTicker, current_price: null, change_percent: null, indicators: { rsi: 45 } })
     }
     if (path.endsWith('/history')) return send(200, [])
-    if (path === api + '/market/overview') return send(200, { NIFTY: { current_price: 100, change_percent: 1 } })
+    if (path === api + '/market/overview') return send(200, {
+      NIFTY: { current_price: 100, change_percent: 0 },
+      SENSEX: { current_price: null, change_percent: null },
+    })
     if (path === api + '/market/movers') return send(200, { gainers: [], losers: [] })
-    if (path === api + '/news') return send(200, { results: [] })
+    if (path === api + '/market/sector-breakdown') return send(200, [])
+    if (path.startsWith(api + '/screener/preset/')) return send(200, { results: [
+      { ticker, current_price: 100, change_percent: 0 },
+      { ticker: unavailableTicker, current_price: 50, change_percent: null },
+    ] })
+    if (path === api + '/news') return send(200, { results: [
+      { title: 'UTC headline', link: 'https://example.test/dated', publisher: 'Test feed', published: 'Jan 01, 2024' },
+      { title: 'Undated headline', link: 'https://example.test/undated', publisher: 'Undated feed', published: null },
+    ] })
 
     const file = resolve(dist, '.' + (path === '/' ? '/index.html' : path))
     if (!file.startsWith(dist + sep)) return send(404, {})
@@ -197,10 +212,10 @@ test('production account UI isolates old sessions and responses across two tabs'
           + 'if (!target || target.disabled) return false; target.click(); return true })()'),
         text + ' to be enabled',
       )
-      const search = async () => {
+      const search = async (symbol = ticker) => {
         await evaluate('(() => { const input = document.querySelector("input"); '
           + 'Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, '
-          + JSON.stringify(ticker) + '); input.dispatchEvent(new Event("input", {bubbles:true})); })()')
+          + JSON.stringify(symbol) + '); input.dispatchEvent(new Event("input", {bubbles:true})); })()')
         await click('Search')
       }
 
@@ -213,12 +228,27 @@ test('production account UI isolates old sessions and responses across two tabs'
     await see('Google sign-in failed. Please try again.')
     await see('Sign in with Google to save stocks')
     await see('NIFTY')
+    await see('SENSEX')
+    await see('Change unavailable')
+    assert(await evaluate('[...document.querySelectorAll("main p")].some(p => p.textContent === "0%")'))
+    await see('Jan 01, 2024')
+    await see('Undated headline')
+    assert(await evaluate('[...document.querySelectorAll("main a")].some(a => '
+      + 'a.firstElementChild?.textContent === "Undated headline" && a.lastElementChild?.textContent === "Undated feed")'))
     assert.equal(await evaluate('location.search'), '')
     assert.equal(watchlistReads, 0)
     assert.equal(await evaluate('document.querySelector("a[href$=\\"/auth/google/login\\"]")?.getAttribute("href")'),
       api + '/auth/google/login')
 
+    await click('Screener')
+    await see(unavailableTicker)
+    const changes = await evaluate('[...document.querySelectorAll("tbody tr")].map(tr => tr.cells[2].textContent)')
+    assert.deepEqual(changes, ['0%', 'Unavailable'])
+
+    await search(unavailableTicker)
+    await see('Change unavailable')
     await search()
+    await see('0% today')
     await see('Sign in to add to watchlist')
     failWatchlistRead = true
     await click('Sign in to add to watchlist')

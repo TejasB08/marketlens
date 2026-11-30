@@ -41,9 +41,11 @@ function StockDetail({ ticker, account }) {
       {/* Price Section */}
       <div style={{ marginBottom: "24px" }}>
         <h2>{data.ticker}</h2>
-        <h3 style={{ fontSize: "32px", margin: "8px 0" }}>₹{data.current_price}</h3>
-        <p style={{ color: data.change_percent < 0 ? "red" : "green", fontSize: "18px" }}>
-          {data.change_percent}% today
+        <h3 style={{ fontSize: "32px", margin: "8px 0" }}>
+          {data.current_price == null ? "Unavailable" : `₹${data.current_price}`}
+        </h3>
+        <p style={{ color: data.change_percent == null ? "#666" : data.change_percent < 0 ? "red" : "green", fontSize: "18px" }}>
+          {data.change_percent == null ? "Change unavailable" : `${data.change_percent}% today`}
         </p>
         <p style={{ color: "#666" }}>Volume: {data.volume?.toLocaleString()}</p>
       </div>

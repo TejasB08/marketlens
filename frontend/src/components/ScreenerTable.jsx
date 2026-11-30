@@ -38,8 +38,8 @@ function ScreenerTable({ stocks, onSelectTicker }) {
               </button>
             </td>
             <td style={{ padding: "8px" }}>{stock.current_price}</td>
-            <td style={{ padding: "8px", color: stock.change_percent >= 0 ? "green" : "red" }}>
-              {stock.change_percent}%
+            <td style={{ padding: "8px", color: stock.change_percent == null ? "#666" : stock.change_percent >= 0 ? "green" : "red" }}>
+              {stock.change_percent == null ? "Unavailable" : `${stock.change_percent}%`}
             </td>
             <td style={{ padding: "8px" }}>{stock.rsi}</td>
             <td style={{ padding: "8px" }}>{stock.ema20}</td>
