@@ -20,11 +20,13 @@ from app.config import AuthSettings
 from app.data import auth_store
 from app.data.models import AuthSession, OAuthLoginAttempt, User
 from app.main import app
-from app.services.auth_service import AUTH_PATH, CALLBACK_PATH, GOOGLE_KEYS, GOOGLE_TOKEN, SESSION_SECONDS
+from app.services.auth_service import (
+    AUTH_PATH, BROWSER_BINDING_SECONDS, CALLBACK_PATH, GOOGLE_KEYS, GOOGLE_TOKEN, SESSION_SECONDS,
+)
 
 
 class ApiTestCase(PostgreSQLTestCase):
-    def request(self, method, path, *, query=None, cookies=None, headers=None):
+    def request(self, method, path, *, query=None, cookies=None, headers=None, before_response=None):
         async def send_request():
             messages = []
             incoming = dict(headers or {})
@@ -42,6 +44,8 @@ class ApiTestCase(PostgreSQLTestCase):
                 return {"type": "http.request", "body": b"", "more_body": False}
 
             async def send(message):
+                if before_response is not None and message["type"] == "http.response.start":
+                    await asyncio.to_thread(before_response)
                 messages.append(message)
 
             await app(scope, receive, send)
@@ -129,8 +133,8 @@ class AuthTests(ApiTestCase):
         response.request = request
         return response
 
-    def start_login(self):
-        status, headers, cookies, _ = self.request("GET", AUTH_PATH + "/google/login")
+    def start_login(self, **request_cookies):
+        status, headers, cookies, _ = self.request("GET", AUTH_PATH + "/google/login", cookies=request_cookies)
         self.assertEqual(status, 303)
         url = urlsplit(headers["location"])
         self.assertEqual(url.netloc, "accounts.google.com")
@@ -142,7 +146,7 @@ class AuthTests(ApiTestCase):
         self.assertNotIn("client_secret", params)
         binding = cookies[self.binding_cookie]
         self.assertTrue(binding["secure"] and binding["httponly"])
-        self.assertEqual(binding["max-age"], "600")
+        self.assertEqual(binding["max-age"], str(BROWSER_BINDING_SECONDS))
         self.assertEqual(binding["samesite"], "lax")
         state = params["state"][0]
         attempt = self.connection.execute(select(OAuthLoginAttempt.__table__).where(
@@ -158,14 +162,14 @@ class AuthTests(ApiTestCase):
 
     def callback(self, state, binding, **extra_cookies):
         return self.request("GET", CALLBACK_PATH, query={"code": "test-google-code", "state": state},
-                            cookies={self.binding_cookie: binding, **extra_cookies})
+                            cookies={**extra_cookies, self.binding_cookie: binding})
 
     def sign_in(self, **extra_cookies):
-        state, binding = self.start_login()
+        state, binding = self.start_login(**extra_cookies)
         status, headers, cookies, body = self.callback(state, binding, **extra_cookies)
         self.assertEqual((status, headers["location"], body), (303, self.origin + "/", b""))
-        self.assertEqual(cookies[self.binding_cookie]["max-age"], "0")
-        return {self.session_cookie: cookies[self.session_cookie].value}, cookies
+        self.assertNotIn(self.binding_cookie, cookies)
+        return {self.session_cookie: cookies[self.session_cookie].value, self.binding_cookie: binding}, cookies
 
     def session_document(self, cookies):
         status, _, response_cookies, body = self.request("GET", AUTH_PATH + "/session", cookies=cookies)
@@ -292,7 +296,8 @@ class AuthTests(ApiTestCase):
         self.assertIn("stage=code_exchange outcome=failed reason=invalid_grant", log)
         for sensitive in (state, binding, "test-google-code", "upstream-sensitive-detail", "fixture-client-secret"):
             self.assertNotIn(sensitive, log)
-        for model in (OAuthLoginAttempt, User, AuthSession):
+        self.assertIsNotNone(self.connection.scalar(select(OAuthLoginAttempt.consumed_at)))
+        for model in (User, AuthSession):
             self.assertEqual(self.connection.scalar(select(func.count()).select_from(model)), 0)
 
     def test_invalid_signature_cannot_create_session(self):
@@ -301,14 +306,14 @@ class AuthTests(ApiTestCase):
         self.assert_failed_callback(state, binding)
         self.assertEqual(self.connection.scalar(select(func.count()).select_from(AuthSession)), 0)
 
-    def test_google_denial_consumes_attempt_and_clears_binding(self):
+    def test_google_denial_consumes_attempt_and_preserves_browser_binding(self):
         state, binding = self.start_login()
         status, headers, cookies, _ = self.request(
             "GET", CALLBACK_PATH, query={"error": "access_denied", "state": state},
             cookies={self.binding_cookie: binding},
         )
         self.assertEqual((status, headers["location"]), (303, self.origin + "/?auth=failed"))
-        self.assertEqual(cookies[self.binding_cookie]["max-age"], "0")
+        self.assertFalse(cookies)
         self.assert_failed_callback(state, binding)
         self.assertEqual(self.google_calls, [])
 

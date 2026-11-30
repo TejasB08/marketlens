@@ -1,28 +1,42 @@
 from datetime import datetime
 from uuid import UUID
 
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.orm import Session
 
 from app.data.db import get_session_factory
 from app.data.models import AuthSession, OAuthLoginAttempt, User
 
 
+def _lock_browser(session: Session, binding_hash: bytes) -> None:
+    # Only the lock key is truncated. Every row comparison uses the full hash.
+    key = int.from_bytes(binding_hash[:8], "big", signed=True)
+    session.execute(select(func.pg_advisory_xact_lock(key)))
+
+
 def save_login_attempt(attempt: OAuthLoginAttempt) -> None:
-    with get_session_factory().begin() as session:
+    factory = get_session_factory()
+    # Commit housekeeping before acquiring a browser lock.
+    with factory.begin() as session:
         session.execute(delete(OAuthLoginAttempt).where(OAuthLoginAttempt.expires_at <= func.now()))
+        session.execute(delete(AuthSession).where(AuthSession.expires_at <= func.now()))
+    with factory.begin() as session:
+        _lock_browser(session, attempt.browser_binding_hash)
         session.add(attempt)
 
 
 def consume_login_attempt(state_hash: bytes, binding_hash: bytes) -> tuple[str, str] | None:
     with get_session_factory().begin() as session:
         attempt = session.execute(
-            delete(OAuthLoginAttempt)
+            update(OAuthLoginAttempt)
             .where(
                 OAuthLoginAttempt.state_hash == state_hash,
                 OAuthLoginAttempt.browser_binding_hash == binding_hash,
                 OAuthLoginAttempt.expires_at > func.now(),
+                OAuthLoginAttempt.consumed_at.is_(None),
             )
+            .values(consumed_at=func.now())
             .returning(OAuthLoginAttempt.nonce, OAuthLoginAttempt.pkce_verifier)
         ).one_or_none()
         return tuple(attempt) if attempt is not None else None
@@ -31,8 +45,24 @@ def consume_login_attempt(state_hash: bytes, binding_hash: bytes) -> tuple[str, 
 def create_session(
     google_sub: str, email: str | None, display_name: str | None,
     token_hash: bytes, expires_at: datetime, previous_token_hash: bytes | None,
-) -> None:
+    *, login_attempt: tuple[bytes, bytes] | None = None,
+) -> bool:
+    binding_hash = None
     with get_session_factory().begin() as session:
+        if login_attempt is not None:
+            state_hash, binding_hash = login_attempt
+            _lock_browser(session, binding_hash)
+            claimed = session.execute(
+                delete(OAuthLoginAttempt).where(
+                    OAuthLoginAttempt.state_hash == state_hash,
+                    OAuthLoginAttempt.browser_binding_hash == binding_hash,
+                    OAuthLoginAttempt.consumed_at.is_not(None),
+                    OAuthLoginAttempt.expires_at > func.clock_timestamp(),
+                ).returning(OAuthLoginAttempt.state_hash)
+            ).scalar_one_or_none()
+            if claimed is None:
+                return False
+
         profile = insert(User).values(google_sub=google_sub, email=email, display_name=display_name)
         user_id: UUID = session.execute(
             profile.on_conflict_do_update(
@@ -41,12 +71,19 @@ def create_session(
                       "updated_at": func.now()},
             ).returning(User.id)
         ).scalar_one()
-        session.execute(delete(AuthSession).where(AuthSession.expires_at <= func.now()))
+        previous_sessions = []
         if previous_token_hash is not None:
+            previous_sessions.append(AuthSession.token_hash == previous_token_hash)
+        if binding_hash is not None:
+            previous_sessions.append(AuthSession.browser_binding_hash == binding_hash)
+        if previous_sessions:
             session.execute(update(AuthSession).where(
-                AuthSession.token_hash == previous_token_hash, AuthSession.revoked_at.is_(None)
+                or_(*previous_sessions), AuthSession.revoked_at.is_(None)
             ).values(revoked_at=func.now()))
-        session.add(AuthSession(token_hash=token_hash, user_id=user_id, expires_at=expires_at))
+        session.add(AuthSession(
+            token_hash=token_hash, user_id=user_id, expires_at=expires_at, browser_binding_hash=binding_hash,
+        ))
+    return True
 
 
 def find_session_user(token_hash: bytes) -> User | None:
@@ -58,8 +95,25 @@ def find_session_user(token_hash: bytes) -> User | None:
         ))
 
 
-def revoke_session(token_hash: bytes) -> None:
+def logout_browser(
+    token_hash: bytes | None, binding_hash: bytes | None, *, verified_csrf: bool,
+) -> bool:
     with get_session_factory().begin() as session:
-        session.execute(update(AuthSession).where(
-            AuthSession.token_hash == token_hash, AuthSession.revoked_at.is_(None)
-        ).values(revoked_at=func.now()))
+        if binding_hash is not None:
+            _lock_browser(session, binding_hash)
+            browser_sessions = (
+                AuthSession.browser_binding_hash == binding_hash,
+                AuthSession.revoked_at.is_(None),
+                AuthSession.expires_at > func.clock_timestamp(),
+            )
+            # A callback may rotate the cookie's session before logout verifies it.
+            if token_hash is not None and not verified_csrf:
+                if session.scalar(select(select(AuthSession.token_hash).where(*browser_sessions).exists())):
+                    return False
+            session.execute(delete(OAuthLoginAttempt).where(OAuthLoginAttempt.browser_binding_hash == binding_hash))
+            session.execute(update(AuthSession).where(*browser_sessions).values(revoked_at=func.now()))
+        if token_hash is not None and verified_csrf:
+            session.execute(update(AuthSession).where(
+                AuthSession.token_hash == token_hash, AuthSession.revoked_at.is_(None)
+            ).values(revoked_at=func.now()))
+    return True

@@ -2,6 +2,7 @@ import hmac
 import logging
 import re
 import secrets
+from base64 import urlsafe_b64encode
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 
@@ -19,6 +20,7 @@ from app.data.models import OAuthLoginAttempt
 
 LOGIN_SECONDS = 10 * 60
 SESSION_SECONDS = 7 * 24 * 60 * 60
+BROWSER_BINDING_SECONDS = SESSION_SECONDS + LOGIN_SECONDS
 AUTH_PATH = "/api/v1/auth"
 CALLBACK_PATH = f"{AUTH_PATH}/google/callback"
 GOOGLE_AUTHORIZE = "https://accounts.google.com/o/oauth2/v2/auth"
@@ -52,6 +54,16 @@ def csrf_token(session_token: str) -> str:
     return hmac.digest(session_token.encode("ascii"), b"MarketLens CSRF v1", "sha256").hex()
 
 
+def browser_binding(cookie: str | None, session_token: str | None) -> str | None:
+    if cookie is not None and opaque_hash(cookie) is not None:
+        return cookie
+    if session_token is not None and opaque_hash(session_token) is not None:
+        # Existing sessions may predate the browser cookie. Login and logout derive the same binding.
+        digest = hmac.digest(session_token.encode("ascii"), b"MarketLens OAuth browser v1", "sha256")
+        return urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
+    return None
+
+
 def google_client(settings: AuthSettings) -> OAuth2Session:
     return OAuth2Session(
         settings.google_client_id, settings.google_client_secret,
@@ -60,8 +72,9 @@ def google_client(settings: AuthSettings) -> OAuth2Session:
     )
 
 
-def start_google_login(settings: AuthSettings) -> tuple[str, str]:
-    state, binding, nonce, verifier = (secrets.token_urlsafe(32) for _ in range(4))
+def start_google_login(settings: AuthSettings, binding: str | None) -> tuple[str, str]:
+    state, nonce, verifier = (secrets.token_urlsafe(32) for _ in range(3))
+    binding = binding or secrets.token_urlsafe(32)
     with google_client(settings) as client:
         redirect, _ = client.create_authorization_url(
             GOOGLE_AUTHORIZE, state=state, nonce=nonce, code_verifier=verifier,
@@ -153,17 +166,21 @@ def verify_google_identity(settings: AuthSettings, code: str, nonce: str, verifi
 
 def complete_google_login(
     settings: AuthSettings, code: str, nonce: str, verifier: str, previous_session: str | None,
+    login_attempt: tuple[bytes, bytes],
 ) -> str:
     claims = verify_google_identity(settings, code, nonce, verifier)
     email = claims.get("email")
     name = claims.get("name")
     token = secrets.token_urlsafe(32)
-    auth_store.create_session(
+    created = auth_store.create_session(
         google_sub=claims["sub"],
         email=email if isinstance(email, str) and claims.get("email_verified") is True else None,
         display_name=name if isinstance(name, str) else None,
         token_hash=sha256(token.encode()).digest(),
         expires_at=datetime.now(timezone.utc) + timedelta(seconds=SESSION_SECONDS),
         previous_token_hash=opaque_hash(previous_session),
+        login_attempt=login_attempt,
     )
+    if not created:
+        raise InvalidGoogleLogin("session_persistence", "attempt_cancelled_or_expired")
     return token

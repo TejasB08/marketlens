@@ -304,6 +304,28 @@ the previous list. Check a watchlist write and sign-out after switching accounts
 
 Configure the reverse proxy and any request tracing to omit auth query strings,
 cookie headers, CSRF headers, and auth request or response bodies.
+
+#### OAuth and logout overlap
+
+Apply Alembic revision `0002_oauth_logout_race` before starting the updated
+backend. Stop older workers before restarting with the migrated schema. The
+migration adds nullable coordination fields and does not require a backfill.
+
+To verify the behavior in a browser, sign in and open a second tab in the same
+profile. Start a Google login in the second tab at
+`http://localhost:5173/api/v1/auth/google/login`. Before completing it, sign
+out in the first tab. Then complete the Google flow in the second tab.
+`/api/v1/auth/session` should still return `{"user":null}`. Start a fresh
+Google login and confirm it succeeds. The disposable PostgreSQL suite controls
+both commit orderings and delayed response delivery.
+
+The HttpOnly OAuth browser binding can outlive a ten-minute login attempt.
+It identifies which attempts and sessions a logout can cancel. It cannot be
+used to sign in. If the callback committed first, logout revokes its session
+in PostgreSQL. Even if the callback cookie arrives later, it carries a revoked
+session. If rolling back this backend release, stop its workers and restore
+the prior backend version before downgrading to
+`0001_accounts_and_watchlists`.
 Leave Vite proxy debug tracing disabled during OAuth testing.
 
 ## Market Data Integration
