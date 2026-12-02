@@ -186,6 +186,25 @@ with a message that omits credentials. The check does not create tables. To test
 failed connection, temporarily override `DB_PORT` in the shell with an unused
 local port.
 
+The application engine explicitly uses PostgreSQL `READ COMMITTED` even when
+the database or role has a different default. After a watchlist write waits for
+the owner's row lock, its capacity query can see the membership changes the
+previous transaction committed.
+
+To check the effective isolation through the application session factory, run
+from `backend` with the same settings as the running backend. Expect
+`read committed`.
+
+```powershell
+@'
+from sqlalchemy import text
+from app.data.db import get_session_factory
+
+with get_session_factory()() as session:
+    print(session.scalar(text("SHOW transaction_isolation")))
+'@ | python -
+```
+
 #### Apply database migrations
 
 After installing the backend requirements and verifying the PostgreSQL connection,
@@ -200,8 +219,10 @@ Alembic uses the same database settings as the connection check. To review the
 initial SQL without connecting to a database, run `python -m alembic upgrade head --sql`.
 
 For database integration tests, create a separate PostgreSQL database with an empty
-public schema and a name beginning with `marketlens_test_`. Grant its test role
-permission to create tables in that schema. Set `MARKETLENS_TEST_DB_HOST`,
+public schema and a name beginning with `marketlens_test_`. Use a test role that
+owns the disposable database and can create tables in `public`. The concurrency
+suite temporarily changes and restores that database's isolation default.
+Set `MARKETLENS_TEST_DB_HOST`,
 `MARKETLENS_TEST_DB_PORT`, `MARKETLENS_TEST_DB_NAME`, `MARKETLENS_TEST_DB_USER`, and
 `MARKETLENS_TEST_DB_PASSWORD` in the test shell. Enter the password through a masked
 prompt or inject it from a secret store. The suite requires explicit test settings,
@@ -452,6 +473,9 @@ bound load from distributed traffic.
 - [ ] Mount the provider CA for both the runtime and migration job. Verify the
   database connection check and `alembic current` in staging. Verify that
   a wrong CA or a mismatched hostname fails without retrying with weaker TLS.
+- [ ] Run the runtime isolation check from the staging backend environment and
+  confirm it prints `read committed`. Use the application session factory so
+  the check measures the engine's effective isolation.
 - [ ] Apply shared ingress rate limits and confirm a healthy Google flow under
   normal and shared-IP traffic, `429` with `Retry-After` above the limit,
   and protection across all workers and route variants.

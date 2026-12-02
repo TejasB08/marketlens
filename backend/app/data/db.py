@@ -28,6 +28,8 @@ def create_database_engine(settings: DatabaseSettings) -> Engine:
     return create_engine(
         url,
         pool_pre_ping=True,
+        # Watchlist membership checks must see rows committed while waiting for the owner lock.
+        isolation_level="READ COMMITTED",
         connect_args=connect_args,
         echo=False,
         hide_parameters=True,
