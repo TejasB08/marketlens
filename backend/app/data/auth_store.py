@@ -9,10 +9,11 @@ from app.data.db import get_session_factory
 from app.data.models import AuthSession, OAuthLoginAttempt, User
 
 
-def _lock_browser(session: Session, binding_hash: bytes) -> None:
-    # Only the lock key is truncated. Every row comparison uses the full hash.
-    key = int.from_bytes(binding_hash[:8], "big", signed=True)
-    session.execute(select(func.pg_advisory_xact_lock(key)))
+def _lock_browsers(session: Session, *binding_hashes: bytes) -> None:
+    # Sort the actual lock keys. Every row comparison still uses the full hash.
+    keys = {int.from_bytes(binding_hash[:8], "big", signed=True) for binding_hash in binding_hashes}
+    for key in sorted(keys):
+        session.execute(select(func.pg_advisory_xact_lock(key)))
 
 
 def save_login_attempt(attempt: OAuthLoginAttempt) -> None:
@@ -22,7 +23,7 @@ def save_login_attempt(attempt: OAuthLoginAttempt) -> None:
         session.execute(delete(OAuthLoginAttempt).where(OAuthLoginAttempt.expires_at <= func.now()))
         session.execute(delete(AuthSession).where(AuthSession.expires_at <= func.now()))
     with factory.begin() as session:
-        _lock_browser(session, attempt.browser_binding_hash)
+        _lock_browsers(session, attempt.browser_binding_hash)
         session.add(attempt)
 
 
@@ -51,7 +52,7 @@ def create_session(
     with get_session_factory().begin() as session:
         if login_attempt is not None:
             state_hash, binding_hash = login_attempt
-            _lock_browser(session, binding_hash)
+            _lock_browsers(session, binding_hash)
             claimed = session.execute(
                 delete(OAuthLoginAttempt).where(
                     OAuthLoginAttempt.state_hash == state_hash,
@@ -99,19 +100,34 @@ def logout_browser(
     token_hash: bytes | None, binding_hash: bytes | None, *, verified_csrf: bool,
 ) -> bool:
     with get_session_factory().begin() as session:
-        if binding_hash is not None:
-            _lock_browser(session, binding_hash)
-            browser_sessions = (
-                AuthSession.browser_binding_hash == binding_hash,
-                AuthSession.revoked_at.is_(None),
-                AuthSession.expires_at > func.clock_timestamp(),
-            )
-            # A callback may rotate the cookie's session before logout verifies it.
-            if token_hash is not None and not verified_csrf:
-                if session.scalar(select(select(AuthSession.token_hash).where(*browser_sessions).exists())):
-                    return False
-            session.execute(delete(OAuthLoginAttempt).where(OAuthLoginAttempt.browser_binding_hash == binding_hash))
-            session.execute(update(AuthSession).where(*browser_sessions).values(revoked_at=func.now()))
+        request_bindings = {binding_hash} if binding_hash is not None else set()
+        related_bindings = request_bindings.copy()
+        if token_hash is not None:
+            # Rotation revokes the presented session, but its binding still identifies the browser.
+            persisted_binding = session.scalar(select(AuthSession.browser_binding_hash).where(
+                AuthSession.token_hash == token_hash,
+            ))
+            if persisted_binding is not None:
+                related_bindings.add(persisted_binding)
+
+        _lock_browsers(session, *related_bindings)
+        live_sessions = (AuthSession.revoked_at.is_(None), AuthSession.expires_at > func.clock_timestamp())
+        if token_hash is not None and not verified_csrf and related_bindings:
+            has_live_session = select(AuthSession.token_hash).where(
+                AuthSession.browser_binding_hash.in_(related_bindings), *live_sessions,
+            ).exists()
+            if session.scalar(select(has_live_session)):
+                return False
+
+        # Only verified CSRF authorizes cancellation through the presented session's stored binding.
+        bindings_to_cancel = related_bindings if verified_csrf else request_bindings
+        if bindings_to_cancel:
+            session.execute(delete(OAuthLoginAttempt).where(
+                OAuthLoginAttempt.browser_binding_hash.in_(bindings_to_cancel),
+            ))
+            session.execute(update(AuthSession).where(
+                AuthSession.browser_binding_hash.in_(bindings_to_cancel), *live_sessions,
+            ).values(revoked_at=func.now()))
         if token_hash is not None and verified_csrf:
             session.execute(update(AuthSession).where(
                 AuthSession.token_hash == token_hash, AuthSession.revoked_at.is_(None)

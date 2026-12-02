@@ -17,7 +17,7 @@ from app.api.dependencies.auth import get_auth_settings
 from app.config import AuthSettings
 from app.data import auth_store
 from app.data.db import create_database_engine
-from app.data.models import OAuthLoginAttempt, User
+from app.data.models import AuthSession, OAuthLoginAttempt, User
 from app.main import app
 from app.services import auth_service
 from app.services.auth_service import AUTH_PATH, CALLBACK_PATH, InvalidGoogleLogin, csrf_token, opaque_hash
@@ -130,12 +130,60 @@ class OAuthRaceTests(ApiTestCase):
         self.successful_session(jar, "intentional-fresh-login")
         self.assertIsNotNone(self.session_document(jar)["user"])
 
+    def test_logout_without_binding_cookie_cancels_consumed_and_pending_attempts(self):
+        jar = self.successful_session({}, "original")
+        csrf = self.session_document(jar)["csrf_token"]
+        state = self.start_login(jar)
+        pending = self.start_login(jar)
+        logout_cookies = {self.session_cookie: jar[self.session_cookie]}
+        waiting, resume = Event(), Event()
+
+        def verify(*args):
+            waiting.set()
+            if not resume.wait(8):
+                raise AssertionError("Google exchange gate timed out")
+            return {"sub": "cancelled-account"}
+
+        self.google.reset_mock()
+        self.google.side_effect = verify
+        with ThreadPoolExecutor(max_workers=2) as workers:
+            callback = workers.submit(self.callback, jar.copy(), state)
+            try:
+                self.assertTrue(waiting.wait(8))
+                self.assertEqual(self.engine.pool.checkedout(), 0)
+                # Hold a distinct connection while the logout transaction runs.
+                with self.engine.connect() as connection:
+                    consumed, persisted_binding = connection.execute(
+                        select(OAuthLoginAttempt.consumed_at, OAuthLoginAttempt.browser_binding_hash)
+                        .where(OAuthLoginAttempt.state_hash == opaque_hash(state))
+                    ).one()
+                    session_binding = connection.scalar(select(AuthSession.browser_binding_hash).where(
+                        AuthSession.token_hash == opaque_hash(jar[self.session_cookie]),
+                    ))
+                    self.assertIsNotNone(consumed)
+                    self.assertEqual(session_binding, persisted_binding)
+                    self.assertNotEqual(persisted_binding, opaque_hash(auth_service.browser_binding(
+                        None, jar[self.session_cookie],
+                    )))
+                    self.assertEqual(workers.submit(self.logout, logout_cookies, csrf).result(5)[0], 204)
+            finally:
+                resume.set()
+            self.assert_failed_callback(callback.result(8))
+
+        self.assertEqual(self.session_document(jar), {"user": None})
+        for attempted_state in (state, pending):
+            self.assert_failed_callback(self.callback(jar, attempted_state))
+        self.google.assert_called_once()
+
     def test_callback_commits_first_then_logout_revokes_the_delayed_response_cookie(self):
-        for has_previous_session in (True, False):
-            with self.subTest(has_previous_session=has_previous_session):
+        for has_previous_session, keep_binding_cookie in ((True, True), (True, False), (False, True)):
+            with self.subTest(has_previous_session=has_previous_session, keep_binding_cookie=keep_binding_cookie):
                 original = self.successful_session({}, "original") if has_previous_session else {}
                 csrf = self.session_document(original).get("csrf_token")
                 state = self.start_login(original)
+                logout_cookies = original.copy()
+                if not keep_binding_cookie:
+                    del logout_cookies[self.binding_cookie]
                 waiting, deliver = Event(), Event()
 
                 def hold_response():
@@ -150,8 +198,8 @@ class OAuthRaceTests(ApiTestCase):
                         self.assertTrue(waiting.wait(8))
                         self.assertEqual(self.engine.pool.checkedout(), 0)
                         if has_previous_session:
-                            self.assertEqual(workers.submit(self.logout, original.copy(), "wrong").result(5)[0], 403)
-                        logout = workers.submit(self.logout, original.copy(), csrf).result(5)
+                            rejected = workers.submit(self.logout, logout_cookies, "wrong").result(5)
+                        logout = workers.submit(self.logout, logout_cookies, csrf).result(5)
                         self.assertEqual(logout[0], 204)
                         self.assertFalse(logout[2])
                     finally:
@@ -159,8 +207,12 @@ class OAuthRaceTests(ApiTestCase):
                     response = callback.result(8)
 
                 self.assertEqual(response[1]["location"], self.origin + "/")
+                self.assertEqual(self.session_document(original), {"user": None})
                 original[self.session_cookie] = response[2][self.session_cookie].value
                 self.assertEqual(self.session_document(original), {"user": None})
+                if has_previous_session:
+                    self.assertEqual(rejected[0], 403)
+                self.assert_failed_callback(self.callback(original, state))
 
     def test_logout_cancels_pending_attempts_without_affecting_another_browser(self):
         first = self.successful_session({}, "same-google-user")
@@ -190,6 +242,74 @@ class OAuthRaceTests(ApiTestCase):
         self.assertEqual(self.logout(original, csrf_token(token))[0], 204)
         self.assert_failed_callback(self.callback(with_binding, state))
         self.google.assert_not_called()
+
+    def test_logout_cancels_persisted_and_token_derived_bindings_when_cookie_is_missing(self):
+        original = self.successful_session({}, "original")
+        logout_cookies = {self.session_cookie: original[self.session_cookie]}
+        csrf = self.session_document(original)["csrf_token"]
+        persisted_state = self.start_login(original)
+        recovered = logout_cookies.copy()
+        derived_state = self.start_login(recovered)
+        self.assertNotEqual(original[self.binding_cookie], recovered[self.binding_cookie])
+
+        self.google.reset_mock()
+        self.assertEqual(self.logout(logout_cookies, csrf)[0], 204)
+        self.assert_failed_callback(self.callback(original, persisted_state))
+        self.assert_failed_callback(self.callback(recovered, derived_state))
+        self.assertEqual(self.session_document(original), {"user": None})
+        self.google.assert_not_called()
+
+    def test_logout_with_differing_binding_cancels_both_and_preserves_another_browser(self):
+        original = self.successful_session({}, "same-google-user")
+        unrelated = self.successful_session({}, "same-google-user")
+        csrf = self.session_document(original)["csrf_token"]
+        persisted_state = self.start_login(original)
+        current = {self.session_cookie: original[self.session_cookie], self.binding_cookie: secrets.token_urlsafe(32)}
+        current_state = self.start_login(current)
+        unrelated_state = self.start_login(unrelated)
+
+        self.google.reset_mock()
+        self.assertEqual(self.logout(current, "wrong")[0], 403)
+        self.assertEqual(self.logout(current, csrf)[0], 204)
+        self.assert_failed_callback(self.callback(original, persisted_state))
+        self.assert_failed_callback(self.callback(current, current_state))
+        self.google.assert_not_called()
+        self.assertEqual(self.session_document(current), {"user": None})
+        self.assertIsNotNone(self.session_document(unrelated)["user"])
+        self.assertEqual(self.callback(unrelated, unrelated_state)[1]["location"], self.origin + "/")
+
+    def test_two_logouts_acquire_differing_binding_locks_in_the_same_order(self):
+        first = self.successful_session({}, "first")
+        second = self.successful_session({}, "second")
+        first_csrf = self.session_document(first)["csrf_token"]
+        second_csrf = self.session_document(second)["csrf_token"]
+        first_binding, second_binding = first[self.binding_cookie], second[self.binding_cookie]
+        first[self.binding_cookie], second[self.binding_cookie] = second_binding, first_binding
+        barrier = Barrier(2, timeout=8)
+        lock_keys_by_connection = {}
+
+        def record_locks(connection, cursor, statement, parameters, context, executemany):
+            if statement.startswith("SELECT pg_advisory_xact_lock("):
+                keys = lock_keys_by_connection.setdefault(connection.connection.driver_connection, [])
+                keys.append(next(iter(parameters.values())))
+                if len(keys) == 1:
+                    barrier.wait()
+
+        event.listen(self.engine, "before_cursor_execute", record_locks)
+        try:
+            with ThreadPoolExecutor(max_workers=2) as workers:
+                results = [workers.submit(self.logout, jar, csrf) for jar, csrf in (
+                    (first, first_csrf), (second, second_csrf),
+                )]
+                self.assertEqual([result.result(10)[0] for result in results], [204, 204])
+        finally:
+            event.remove(self.engine, "before_cursor_execute", record_locks)
+
+        expected_keys = sorted(int.from_bytes(opaque_hash(binding)[:8], "big", signed=True)
+                               for binding in (first_binding, second_binding))
+        self.assertEqual(list(lock_keys_by_connection.values()), [expected_keys, expected_keys])
+        self.assertEqual(self.session_document(first), {"user": None})
+        self.assertEqual(self.session_document(second), {"user": None})
 
     def test_two_independent_connections_can_only_consume_a_state_once(self):
         jar = {}
@@ -247,6 +367,8 @@ class OAuthRaceTests(ApiTestCase):
         jar = self.successful_session({}, "original")
         original = self.session_document(jar)
         state = self.start_login(jar)
+        other_binding = jar | {self.binding_cookie: secrets.token_urlsafe(32)}
+        other_state = self.start_login(other_binding)
 
         def fail_revocation(connection, cursor, statement, parameters, context, executemany):
             if statement.startswith("UPDATE auth_sessions"):
@@ -254,10 +376,13 @@ class OAuthRaceTests(ApiTestCase):
 
         event.listen(self.engine, "before_cursor_execute", fail_revocation)
         try:
-            status, _, cookies, _ = self.logout(jar, original["csrf_token"])
+            status, _, cookies, _ = self.logout(other_binding, original["csrf_token"])
         finally:
             event.remove(self.engine, "before_cursor_execute", fail_revocation)
         self.assertEqual(status, 503)
         self.assertFalse(cookies)
         self.assertEqual(self.session_document(jar), original)
+        with self.engine.connect() as connection:
+            self.assertCountEqual(connection.scalars(select(OAuthLoginAttempt.state_hash)),
+                                  [opaque_hash(state), opaque_hash(other_state)])
         self.assertEqual(self.callback(jar, state)[1]["location"], self.origin + "/")

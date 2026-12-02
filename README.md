@@ -329,11 +329,20 @@ both commit orderings and delayed response delivery.
 
 The HttpOnly OAuth browser binding can outlive a ten-minute login attempt.
 It identifies which attempts and sessions a logout can cancel. It cannot be
-used to sign in. If the callback committed first, logout revokes its session
-in PostgreSQL. Even if the callback cookie arrives later, it carries a revoked
-session. If rolling back this backend release, stop its workers and restore
-the prior backend version before downgrading to
-`0001_accounts_and_watchlists`.
+used to sign in. Logout with valid CSRF also uses the session's stored browser
+binding, even if the binding cookie is missing or the callback already revoked
+the presented session. When the request binding differs, logout locks both
+bindings in a consistent order and cancels pending and consumed attempts in the
+same transaction as session revocation. A callback cookie delivered afterward
+carries a revoked session if the callback committed first.
+
+A previously dispatched logout with valid CSRF can still revoke a newer
+independent sign-in on the same browser binding if the server processes logout
+later. F5 tracks that case for post-release remediation. Issue #13 uses the
+existing `0002_oauth_logout_race` schema.
+
+When rolling back the earlier Issue #7 release, stop its workers and restore
+the prior backend version before downgrading to `0001_accounts_and_watchlists`.
 Leave Vite proxy debug tracing disabled during OAuth testing.
 
 ### Production authentication and proxy configuration
