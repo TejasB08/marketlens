@@ -25,7 +25,36 @@ async function until(check, description) {
   throw new Error('Timed out waiting for ' + description)
 }
 
-test('production account UI isolates old sessions and responses across two tabs', async () => {
+const neutralColor = 'rgb(102, 102, 102)'
+const green = 'rgb(0, 128, 0)'
+const red = 'rgb(255, 0, 0)'
+const black = 'rgb(0, 0, 0)'
+const unavailable = ['Unavailable', null, neutralColor]
+// JSON number syntax is preserved so the browser parses this as a non-finite number.
+const overflow = JSON.rawJSON('1e309')
+const indicatorCases = [
+  ['SHORT.NS', { rsi: null, macd: null, macd_signal: null }, unavailable, unavailable],
+  ['NOSIGNAL.NS', { macd: 0 }, unavailable, ['0', 'Unavailable', neutralColor]],
+  ['INVALID.NS', { rsi: '10', macd: '1', macd_signal: 0 }, unavailable, unavailable],
+  ['OVERFLOW.NS', { rsi: overflow, macd: overflow, macd_signal: 0 }, unavailable, unavailable],
+  ['BADSIGNAL.NS', { rsi: 70, macd: 1, macd_signal: overflow }, ['70', 'Neutral', black], ['1', 'Unavailable', neutralColor]],
+  ['NOINDICATORS.NS', undefined, unavailable, unavailable],
+  ['ZERO.NS', { rsi: 0, macd: 0, macd_signal: -1 }, ['0', 'Oversold', green], ['0', 'Bullish', green]],
+  ['LOW.NS', { rsi: 25, macd: 0.5, macd_signal: 0 }, ['25', 'Oversold', green], ['0.5', 'Bullish', green]],
+  ['STRONG.NS', { rsi: 71, macd: -1, macd_signal: 0 }, ['71', 'Overbought', red], ['-1', 'Bearish', red]],
+  ['EQUAL.NS', { rsi: 30, macd: 0, macd_signal: 0 }, ['30', 'Neutral', black], ['0', 'Bearish', red]],
+]
+
+function readIndicatorCards() {
+  return [...document.querySelectorAll('main p')]
+    .filter(label => ['RSI', 'MACD'].includes(label.textContent))
+    .map(label => {
+      const [, value, signal] = label.parentElement.children
+      return [value.textContent, signal?.textContent ?? null, getComputedStyle(value).color]
+    })
+}
+
+test('production account UI isolates old sessions and responses across two tabs', async t => {
   const profile = await mkdtemp(join(tmpdir(), 'marketlens-browser-'))
   let logins = 0
   let rotations = 0
@@ -124,6 +153,18 @@ test('production account UI isolates old sessions and responses across two tabs'
       if (req.method === 'POST') entries.add(symbol)
       if (req.method === 'DELETE') entries.delete(symbol)
       return send(200, { owner_id: account.id })
+    }
+    const quotePrefix = api + '/quote/'
+    if (path.startsWith(quotePrefix)) {
+      const [symbol, resource] = path.slice(quotePrefix.length).split('/')
+      const fixture = indicatorCases.find(([fixtureTicker]) => fixtureTicker === symbol)
+      if (fixture) {
+        if (resource === 'history') return send(200, [
+          { date: '2026-01-01', close: 99 },
+          { date: '2026-01-02', close: 100 },
+        ])
+        return send(200, { ticker: symbol, current_price: 100, change_percent: 0, volume: 123, indicators: fixture[1] })
+      }
     }
     if (path === api + '/quote/' + ticker) {
       return send(200, { ticker, current_price: 100, change_percent: 0, indicators: { rsi: 45 } })
@@ -244,6 +285,20 @@ test('production account UI isolates old sessions and responses across two tabs'
     await see(unavailableTicker)
     const changes = await evaluate('[...document.querySelectorAll("tbody tr")].map(tr => tr.cells[2].textContent)')
     assert.deepEqual(changes, ['0%', 'Unavailable'])
+
+    await t.test('stock details render unavailable and finite indicator signals correctly', async () => {
+      for (const [symbol, , expectedRsi, expectedMacd] of indicatorCases) {
+        await search(symbol)
+        await see(symbol)
+        await see('6 Month Price Chart')
+        const cards = await evaluate('(' + readIndicatorCards.toString() + ')()')
+        assert.deepEqual(cards, [expectedRsi, expectedMacd], symbol)
+      }
+      await see('0% today')
+      await see('Volume: 123')
+      await see('Sign in to add to watchlist')
+      await until(() => evaluate('Boolean(document.querySelector("main .recharts-line-curve"))'), 'the price line')
+    })
 
     await search(unavailableTicker)
     await see('Change unavailable')

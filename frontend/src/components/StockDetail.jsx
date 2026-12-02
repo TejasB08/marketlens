@@ -36,6 +36,14 @@ function StockDetail({ ticker, account }) {
   if (error) return <p style={{ color: "red" }}>{error}</p>
   if (!data) return null
 
+  const { rsi, ema20, ema50, macd, macd_signal: macdSignal } = data.indicators ?? {}
+  const hasRsi = Number.isFinite(rsi)
+  const oversold = hasRsi && rsi < 30
+  const overbought = hasRsi && rsi > 70
+  const hasMacd = Number.isFinite(macd)
+  const canCompareMacd = hasMacd && Number.isFinite(macdSignal)
+  const bullish = canCompareMacd && macd > macdSignal
+
   return (
     <div>
       {/* Price Section */}
@@ -70,32 +78,42 @@ function StockDetail({ ticker, account }) {
 
           <div style={{ border: "1px solid #ccc", padding: "16px", borderRadius: "8px", minWidth: "120px" }}>
             <p style={{ color: "#666", margin: "0" }}>RSI</p>
-            <p style={{ fontSize: "24px", margin: "4px 0", color: data.indicators.rsi < 30 ? "green" : data.indicators.rsi > 70 ? "red" : "black" }}>
-              {data.indicators.rsi}
+            <p style={{
+              fontSize: "24px", margin: "4px 0",
+              color: !hasRsi ? "#666" : oversold ? "green" : overbought ? "red" : "black",
+            }}>
+              {hasRsi ? rsi : "Unavailable"}
             </p>
-            <p style={{ fontSize: "12px", color: "#666" }}>
-              {data.indicators.rsi < 30 ? "Oversold" : data.indicators.rsi > 70 ? "Overbought" : "Neutral"}
-            </p>
+            {hasRsi && (
+              <p style={{ fontSize: "12px", color: "#666" }}>
+                {oversold ? "Oversold" : overbought ? "Overbought" : "Neutral"}
+              </p>
+            )}
           </div>
 
           <div style={{ border: "1px solid #ccc", padding: "16px", borderRadius: "8px", minWidth: "120px" }}>
             <p style={{ color: "#666", margin: "0" }}>EMA 20</p>
-            <p style={{ fontSize: "24px", margin: "4px 0" }}>{data.indicators.ema20}</p>
+            <p style={{ fontSize: "24px", margin: "4px 0" }}>{ema20}</p>
           </div>
 
           <div style={{ border: "1px solid #ccc", padding: "16px", borderRadius: "8px", minWidth: "120px" }}>
             <p style={{ color: "#666", margin: "0" }}>EMA 50</p>
-            <p style={{ fontSize: "24px", margin: "4px 0" }}>{data.indicators.ema50}</p>
+            <p style={{ fontSize: "24px", margin: "4px 0" }}>{ema50}</p>
           </div>
 
           <div style={{ border: "1px solid #ccc", padding: "16px", borderRadius: "8px", minWidth: "120px" }}>
             <p style={{ color: "#666", margin: "0" }}>MACD</p>
-            <p style={{ fontSize: "24px", margin: "4px 0", color: data.indicators.macd > data.indicators.macd_signal ? "green" : "red" }}>
-              {data.indicators.macd}
+            <p style={{
+              fontSize: "24px", margin: "4px 0",
+              color: !canCompareMacd ? "#666" : bullish ? "green" : "red",
+            }}>
+              {hasMacd ? macd : "Unavailable"}
             </p>
-            <p style={{ fontSize: "12px", color: "#666" }}>
-              {data.indicators.macd > data.indicators.macd_signal ? "Bullish" : "Bearish"}
-            </p>
+            {hasMacd && (
+              <p style={{ fontSize: "12px", color: "#666" }}>
+                {!canCompareMacd ? "Unavailable" : bullish ? "Bullish" : "Bearish"}
+              </p>
+            )}
           </div>
         </div>
       </div>
