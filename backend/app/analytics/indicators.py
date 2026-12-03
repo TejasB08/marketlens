@@ -1,5 +1,10 @@
+import logging
+
 import pandas as pd
 import ta
+
+
+logger = logging.getLogger(__name__)
 
 
 def calculate_indicators(history: pd.DataFrame) -> dict:
@@ -35,6 +40,6 @@ def calculate_indicators(history: pd.DataFrame) -> dict:
             "macd_signal": macd_signal
         }
 
-    except Exception as e:
-        print(f"Error calculating indicators: {e}")
+    except Exception:
+        logger.warning("Could not calculate technical indicators")
         return {}

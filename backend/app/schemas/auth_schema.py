@@ -11,3 +11,4 @@ class CurrentUser(BaseModel):
 
 class SessionResponse(BaseModel):
     user: CurrentUser | None
+    csrf_token: str | None = None

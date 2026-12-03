@@ -22,10 +22,15 @@ def create_database_engine(settings: DatabaseSettings) -> Engine:
         port=settings.port,
         database=settings.database,
     )
+    connect_args = {"connect_timeout": 5, "sslmode": settings.sslmode}
+    if settings.sslmode == "verify-full":
+        connect_args.update(sslrootcert=settings.sslrootcert, gssencmode="disable")
     return create_engine(
         url,
         pool_pre_ping=True,
-        connect_args={"connect_timeout": 5},
+        # Watchlist membership checks must see rows committed while waiting for the owner lock.
+        isolation_level="READ COMMITTED",
+        connect_args=connect_args,
         echo=False,
         hide_parameters=True,
     )

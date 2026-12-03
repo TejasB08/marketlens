@@ -8,6 +8,7 @@ from app.data.fetch import batch_fetch_stocks
 from app.schemas.screener_schema import ScreenerStockSchema
 
 
+WATCHLIST_LIMIT = 25
 _TICKER = re.compile(r"\^?[A-Z0-9][A-Z0-9.^=&_-]*")
 
 
@@ -18,8 +19,8 @@ def normalize_ticker(ticker: str) -> str:
     return normalized
 
 
-def add_to_watchlist(ticker: str, user_id: UUID) -> None:
-    watchlist_store.add_ticker(user_id, ticker)
+def add_to_watchlist(ticker: str, user_id: UUID) -> bool:
+    return watchlist_store.add_ticker(user_id, ticker, WATCHLIST_LIMIT)
 
 
 def remove_from_watchlist(ticker: str, user_id: UUID) -> None:
@@ -32,7 +33,7 @@ def _finite(value: float | int | None) -> float | int | None:
 
 def get_watchlist(user_id: UUID) -> list[ScreenerStockSchema]:
     tickers = watchlist_store.list_tickers(user_id)
-    raw_data = batch_fetch_stocks(tickers)
+    raw_data = batch_fetch_stocks(tickers[:WATCHLIST_LIMIT], watchlist=True)
     results = []
     for ticker in tickers:
         data = raw_data.get(ticker, {})

@@ -1,19 +1,9 @@
-from datetime import datetime, timezone
+from datetime import datetime
 from app.data.news import fetch_raw_news
 
 
-def _format_published(value) -> str:
-    #Normalizes the published timestamp.
-    if value is None:
-        return None
-    try:
-        if isinstance(value, (int, float)):
-            dt = datetime.fromtimestamp(value, tz=timezone.utc)
-        else:
-            dt = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
-        return dt.strftime("%b %d, %Y")
-    except Exception:
-        return None
+def _format_published(value: datetime | None) -> str | None:
+    return value.strftime("%b %d, %Y") if value is not None else None
 
 
 def get_market_news(limit: int = 15) -> dict:

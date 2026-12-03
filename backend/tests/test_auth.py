@@ -20,11 +20,13 @@ from app.config import AuthSettings
 from app.data import auth_store
 from app.data.models import AuthSession, OAuthLoginAttempt, User
 from app.main import app
-from app.services.auth_service import AUTH_PATH, CALLBACK_PATH, GOOGLE_KEYS, GOOGLE_TOKEN, SESSION_SECONDS
+from app.services.auth_service import (
+    AUTH_PATH, BROWSER_BINDING_SECONDS, CALLBACK_PATH, GOOGLE_KEYS, GOOGLE_TOKEN, SESSION_SECONDS,
+)
 
 
 class ApiTestCase(PostgreSQLTestCase):
-    def request(self, method, path, *, query=None, cookies=None, headers=None):
+    def request(self, method, path, *, query=None, cookies=None, headers=None, before_response=None):
         async def send_request():
             messages = []
             incoming = dict(headers or {})
@@ -42,6 +44,8 @@ class ApiTestCase(PostgreSQLTestCase):
                 return {"type": "http.request", "body": b"", "more_body": False}
 
             async def send(message):
+                if before_response is not None and message["type"] == "http.response.start":
+                    await asyncio.to_thread(before_response)
                 messages.append(message)
 
             await app(scope, receive, send)
@@ -129,8 +133,8 @@ class AuthTests(ApiTestCase):
         response.request = request
         return response
 
-    def start_login(self):
-        status, headers, cookies, _ = self.request("GET", AUTH_PATH + "/google/login")
+    def start_login(self, **request_cookies):
+        status, headers, cookies, _ = self.request("GET", AUTH_PATH + "/google/login", cookies=request_cookies)
         self.assertEqual(status, 303)
         url = urlsplit(headers["location"])
         self.assertEqual(url.netloc, "accounts.google.com")
@@ -142,7 +146,7 @@ class AuthTests(ApiTestCase):
         self.assertNotIn("client_secret", params)
         binding = cookies[self.binding_cookie]
         self.assertTrue(binding["secure"] and binding["httponly"])
-        self.assertEqual(binding["max-age"], "600")
+        self.assertEqual(binding["max-age"], str(BROWSER_BINDING_SECONDS))
         self.assertEqual(binding["samesite"], "lax")
         state = params["state"][0]
         attempt = self.connection.execute(select(OAuthLoginAttempt.__table__).where(
@@ -158,19 +162,23 @@ class AuthTests(ApiTestCase):
 
     def callback(self, state, binding, **extra_cookies):
         return self.request("GET", CALLBACK_PATH, query={"code": "test-google-code", "state": state},
-                            cookies={self.binding_cookie: binding, **extra_cookies})
+                            cookies={**extra_cookies, self.binding_cookie: binding})
 
     def sign_in(self, **extra_cookies):
-        state, binding = self.start_login()
+        state, binding = self.start_login(**extra_cookies)
         status, headers, cookies, body = self.callback(state, binding, **extra_cookies)
         self.assertEqual((status, headers["location"], body), (303, self.origin + "/", b""))
-        self.assertEqual(cookies[self.binding_cookie]["max-age"], "0")
-        return {name: cookies[name].value for name in (self.session_cookie, self.csrf_cookie)}, cookies
+        self.assertNotIn(self.binding_cookie, cookies)
+        return {self.session_cookie: cookies[self.session_cookie].value, self.binding_cookie: binding}, cookies
+
+    def session_document(self, cookies):
+        status, _, response_cookies, body = self.request("GET", AUTH_PATH + "/session", cookies=cookies)
+        self.assertEqual(status, 200)
+        self.assertFalse(response_cookies)
+        return json.loads(body)
 
     def current(self, cookies):
-        status, _, _, body = self.request("GET", AUTH_PATH + "/session", cookies=cookies)
-        self.assertEqual(status, 200)
-        return json.loads(body)["user"]
+        return self.session_document(cookies)["user"]
 
     def test_successful_authentication_with_hashed_session_and_expiry(self):
         jar, cookies = self.sign_in()
@@ -179,7 +187,10 @@ class AuthTests(ApiTestCase):
         self.assertEqual(session_cookie["samesite"], "lax")
         self.assertFalse(session_cookie["domain"])
         self.assertEqual(session_cookie["max-age"], str(SESSION_SECONDS))
-        self.assertFalse(cookies[self.csrf_cookie]["httponly"])
+        self.assertNotIn(self.csrf_cookie, cookies)
+        document = self.session_document(jar)
+        self.assertTrue(document["csrf_token"])
+        self.assertNotIn(jar[self.session_cookie], json.dumps(document))
         self.assertEqual(self.google_calls, [GOOGLE_TOKEN, GOOGLE_KEYS])
         row = self.connection.execute(select(AuthSession.__table__)).one()
         self.assertEqual(row.token_hash, digest(jar[self.session_cookie]))
@@ -190,13 +201,16 @@ class AuthTests(ApiTestCase):
 
     def test_login_reuses_stable_subject_and_rotates_session(self):
         first, _ = self.sign_in()
-        user_id = self.current(first)["id"]
+        first_document = self.session_document(first)
+        user_id = first_document["user"]["id"]
         self.claim_overrides["email"] = "updated@example.test"
         second, _ = self.sign_in(**first)
         self.assertNotEqual(first[self.session_cookie], second[self.session_cookie])
         self.assertIsNone(self.current(first))
-        self.assertEqual(self.current(second)["id"], user_id)
-        self.assertEqual(self.current(second)["email"], "updated@example.test")
+        second_document = self.session_document(second)
+        self.assertEqual(second_document["user"]["id"], user_id)
+        self.assertNotEqual(first_document["csrf_token"], second_document["csrf_token"])
+        self.assertEqual(second_document["user"]["email"], "updated@example.test")
         self.assertEqual(self.connection.scalar(select(func.count()).select_from(User)), 1)
 
     def assert_failed_callback(self, state, binding):
@@ -282,7 +296,8 @@ class AuthTests(ApiTestCase):
         self.assertIn("stage=code_exchange outcome=failed reason=invalid_grant", log)
         for sensitive in (state, binding, "test-google-code", "upstream-sensitive-detail", "fixture-client-secret"):
             self.assertNotIn(sensitive, log)
-        for model in (OAuthLoginAttempt, User, AuthSession):
+        self.assertIsNotNone(self.connection.scalar(select(OAuthLoginAttempt.consumed_at)))
+        for model in (User, AuthSession):
             self.assertEqual(self.connection.scalar(select(func.count()).select_from(model)), 0)
 
     def test_invalid_signature_cannot_create_session(self):
@@ -291,36 +306,51 @@ class AuthTests(ApiTestCase):
         self.assert_failed_callback(state, binding)
         self.assertEqual(self.connection.scalar(select(func.count()).select_from(AuthSession)), 0)
 
-    def test_google_denial_consumes_attempt_and_clears_binding(self):
+    def test_google_denial_consumes_attempt_and_preserves_browser_binding(self):
         state, binding = self.start_login()
         status, headers, cookies, _ = self.request(
             "GET", CALLBACK_PATH, query={"error": "access_denied", "state": state},
             cookies={self.binding_cookie: binding},
         )
         self.assertEqual((status, headers["location"]), (303, self.origin + "/?auth=failed"))
-        self.assertEqual(cookies[self.binding_cookie]["max-age"], "0")
+        self.assertFalse(cookies)
         self.assert_failed_callback(state, binding)
         self.assertEqual(self.google_calls, [])
 
-    def test_expired_session_returns_guest_and_clears_cookies(self):
+    def test_delayed_invalid_session_responses_cannot_clear_a_new_login(self):
         jar, _ = self.sign_in()
         self.connection.execute(update(AuthSession).values(expires_at=datetime.now(timezone.utc) - timedelta(minutes=1)))
-        status, _, cookies, body = self.request("GET", AUTH_PATH + "/session", cookies=jar)
-        self.assertEqual((status, json.loads(body)), (200, {"user": None}))
-        self.assertEqual(cookies[self.session_cookie]["max-age"], "0")
-        self.assertEqual(cookies[self.csrf_cookie]["max-age"], "0")
+        poll = self.request("GET", AUTH_PATH + "/session", cookies=jar)
+        logout = self.request("POST", AUTH_PATH + "/logout", cookies=jar, headers={"Origin": self.origin})
+        latest, _ = self.sign_in(**jar)
+        self.assertEqual((poll[0], json.loads(poll[3])), (200, {"user": None}))
+        self.assertEqual(logout[0], 204)
+        # These old responses can arrive after the browser applies the new login cookie.
+        self.assertFalse(poll[2])
+        self.assertFalse(logout[2])
+        self.assertIsNotNone(self.current(latest))
+
+    def test_stale_logout_header_cannot_revoke_switched_account(self):
+        first, _ = self.sign_in()
+        headers = {"Origin": self.origin, "X-CSRF-Token": self.session_document(first)["csrf_token"]}
+        self.claim_overrides["sub"] = "switched-account"
+        latest, _ = self.sign_in(**first)
+        status, _, cookies, _ = self.request("POST", AUTH_PATH + "/logout", cookies=latest, headers=headers)
+        self.assertEqual(status, 403)
+        self.assertFalse(cookies)
+        self.assertIsNotNone(self.current(latest))
 
     def test_logout_requires_origin_and_csrf_then_revokes_session(self):
         jar, _ = self.sign_in()
         endpoint = AUTH_PATH + "/logout"
-        valid = {"Origin": self.origin, "X-CSRF-Token": jar[self.csrf_cookie]}
+        valid = {"Origin": self.origin, "X-CSRF-Token": self.session_document(jar)["csrf_token"]}
         for headers in ({}, {"Origin": self.origin}, valid | {"Origin": "https://other.example.test"},
                         valid | {"X-CSRF-Token": "wrong"}):
             self.assertEqual(self.request("POST", endpoint, cookies=jar, headers=headers)[0], 403)
         self.assertIsNotNone(self.current(jar))
         status, _, cookies, body = self.request("POST", endpoint, cookies=jar, headers=valid)
         self.assertEqual((status, body), (204, b""))
-        self.assertEqual(cookies[self.session_cookie]["max-age"], "0")
+        self.assertFalse(cookies)
         self.assertIsNotNone(self.connection.scalar(select(AuthSession.revoked_at)))
         self.assertIsNone(self.current(jar))
 
