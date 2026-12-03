@@ -1,35 +1,19 @@
 import { useState } from "react"
+import Icon from "./Icon"
 
-function SearchBar({ onSearch }) {
+export default function SearchBar({ onSearch }) {
   const [input, setInput] = useState("")
 
-  const handleSubmit = () => {
-    if (input.trim() === "") return
-    onSearch(input.trim().toUpperCase())
+  function submit(event) {
+    event.preventDefault()
+    const ticker = input.trim().toUpperCase()
+    if (ticker) onSearch(ticker)
   }
 
-  const handleKeyDown = (e) => {
-    if (e.key === "Enter") handleSubmit()
-  }
-
-  return (
-    <div style={{ display: "flex", gap: "8px" }}>
-      <input
-        type="text"
-        placeholder="Search stock... e.g. RELIANCE.NS"
-        value={input}
-        onChange={(e) => setInput(e.target.value)}
-        onKeyDown={handleKeyDown}
-        style={{ padding: "10px", fontSize: "16px", width: "300px", borderRadius: "6px", border: "1px solid #ccc" }}
-      />
-      <button
-        onClick={handleSubmit}
-        style={{ padding: "10px 20px", fontSize: "16px", borderRadius: "6px", background: "#0066cc", color: "white", border: "none", cursor: "pointer" }}
-      >
-        Search
-      </button>
-    </div>
-  )
+  return <form className="ticker-search" role="search" onSubmit={submit}>
+    <Icon name="search" size={17} />
+    <input aria-label="Stock ticker" placeholder="Ticker, e.g. RELIANCE.NS" value={input}
+      autoComplete="off" spellCheck={false} onChange={event => setInput(event.target.value)} />
+    <button type="submit">Search</button>
+  </form>
 }
-
-export default SearchBar

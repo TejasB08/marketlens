@@ -201,8 +201,15 @@ npm run build
 node --test --test-timeout=45000 tests/account-browser.test.mjs
 ```
 
-Use `npm run lint` for repository-wide frontend lint. See the
-[deferred lint issue](docs/known-limitations.md#build-and-tooling) for the current status.
+Run `npm run lint` from `frontend` for frontend lint. The browser regression covers cross-tab account
+isolation, ten indicator scenarios, both screener presets, theme persistence and responsive layouts at
+390, 768, 1024, 1440 and 1920 pixels. To capture the seven review images, set
+`$env:MARKETLENS_SCREENSHOT_DIR = Join-Path $env:TEMP 'marketlens-review'` before running the browser test.
+The images use synthetic market data.
+
+The header theme control follows the operating system until a theme is selected. The browser saves the
+selection under `marketlens-theme`. On smaller screens, open **Watchlist & account** to access saved
+stocks, sign in or sign out.
 
 ## Production deployment requirements
 

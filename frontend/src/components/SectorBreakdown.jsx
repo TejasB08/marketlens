@@ -1,6 +1,9 @@
 import { useEffect, useState } from "react"
 import { getSectorBreakdown } from "../services/api"
 
+import Change from "./Change"
+import { movement } from "../format"
+
 function SectorBreakdown() {
   const [data, setData] = useState(null)
   const [loading, setLoading] = useState(true)
@@ -17,28 +20,18 @@ function SectorBreakdown() {
       })
   }, [])
 
-  if (loading) return <p>Loading sector breakdown...</p>
-  if (!data) return <p>Could not load sector breakdown.</p>
-
-  return (
-    <div>
-      <h3>Sector Breakdown</h3>
-      <div style={{ display: "flex", flexWrap: "wrap", gap: "12px" }}>
-        {data.map(sector => (
-          <div
-            key={sector.sector}
-            style={{ border: "1px solid #ccc", padding: "12px 16px", borderRadius: "8px", minWidth: "160px" }}
-          >
-            <strong>{sector.sector}</strong>
-            <p style={{ color: sector.avg_change_percent < 0 ? "red" : "green" }}>
-              {sector.avg_change_percent}%
-            </p>
-            <p style={{ fontSize: "12px", color: "#888" }}>{sector.stock_count} stocks</p>
-          </div>
-        ))}
-      </div>
-    </div>
-  )
+  return <section aria-labelledby="sector-title">
+    <div className="section-heading"><h2 id="sector-title">Sector breakdown</h2><span>Average daily change</span></div>
+    {loading ? <p className="panel state" role="status">Loading sector breakdown...</p>
+      : !data ? <p className="panel state" role="alert">Could not load sector breakdown.</p>
+      : data.length === 0 ? <p className="panel state">No sector data available.</p>
+      : <div className="sector-grid">
+        {data.map(sector => <article key={sector.sector} className={`sector-tile ${movement(sector.avg_change_percent)}`}>
+          <h3>{sector.sector}</h3><Change value={sector.avg_change_percent} />
+          <p>{sector.stock_count} {sector.stock_count === 1 ? "stock" : "stocks"}</p>
+        </article>)}
+      </div>}
+  </section>
 }
 
 export default SectorBreakdown
