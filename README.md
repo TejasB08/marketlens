@@ -1,377 +1,216 @@
-# MarketLens — Indian Stock Market Research Platform
+# MarketLens
 
-MarketLens is a full-stack stock market research platform built to help retail traders explore Indian equities through market data, technical analysis, stock screening, and financial news.
+MarketLens is a full-stack research dashboard for Indian equities. It brings market data, stock charts,
+technical indicators, screening and financial headlines into one interface. Google sign-in lets each user
+save a private watchlist.
 
-The project combines a **React frontend**, a **FastAPI backend**, and Python-based data analysis to provide a modular foundation for stock market research and future machine learning integrations.
+**Release status** — The final targeted independent review approved commit `86c947f` for merge and
+deployment preparation. Public release remains gated on
+[Issue #12 infrastructure verification](#issue-12-infrastructure-verification-checklist) .
 
-## Features
+## Implemented features
 
-- **Market Overview:** Explore key Indian market indices and market movements.
-- **Stock Analysis:** Retrieve stock quotes and analyze historical price movements.
-- **Technical Indicators:** Calculate RSI, EMA 20, EMA 50, and MACD.
-- **Interactive Charts:** Visualize historical stock price data.
-- **Stock Screener:** Filter stocks using technical indicators and configurable screening conditions.
-- **Market News:** Retrieve and display financial news headlines.
-- **Watchlist:** Track selected stocks through the application.
-- **ML Experiments:** Explore machine learning approaches to next-day stock price direction prediction.
+- Market overview for NIFTY 50, Bank Nifty and SENSEX, with movers and sector summaries for the
+  configured NIFTY 50 universe.
+- Ticker search, stock quotes, six-month price charts, and RSI, EMA 20, EMA 50 and MACD indicators.
+- Oversold and Breakout Watch screener presets, plus a full scan API.
+- Recent financial headlines from Yahoo Finance, deduplicated and ordered by publication date when
+  available.
+- Google sign-in and PostgreSQL-backed personal watchlists. Public research works for guests.
 
-## Tech Stack
+## Stack and architecture
 
-| Category           | Technologies                             |
-| ------------------ | ---------------------------------------- |
-| Frontend           | React, Vite, JavaScript, Axios, Recharts |
-| Backend            | Python, FastAPI, Pydantic                |
-| Data Analysis      | Pandas, NumPy                            |
-| Technical Analysis | `ta`                                     |
-| Machine Learning   | scikit-learn                             |
-| Market Data        | `yfinance`                               |
-| Development Tools  | Git, GitHub, VS Code                     |
+| Layer | Technology |
+| --- | --- |
+| Browser | React, Vite, JavaScript, Axios, Recharts |
+| API | Python, FastAPI, Pydantic, Uvicorn |
+| Market data and analytics | yfinance, pandas, NumPy, `ta` |
+| Accounts and storage | Google OpenID Connect, Authlib, PostgreSQL, SQLAlchemy, Psycopg, Alembic |
 
-## Architecture
+React calls FastAPI using relative `/api` URLs. Vite proxies those requests locally. In production, the
+ingress serves the built frontend and routes the API on the same HTTPS origin. FastAPI routes call
+services, which fetch and shape market data or read and write account data in PostgreSQL. Market caches
+live in each backend worker. PostgreSQL stores users, watchlist entries, session records and OAuth login
+attempts.
 
-MarketLens separates its frontend, API layer, business logic, data retrieval, and analytics to keep the application maintainable and extensible.
+| Location | Responsibility |
+| --- | --- |
+| `backend/app/main.py`, `backend/app/api/` | App entry point, routes, authentication dependencies and private response protections |
+| `backend/app/services/`, `backend/app/schemas/` | Application logic and API response contracts |
+| `backend/app/data/`, `backend/app/analytics/`, `backend/app/utils/cache.py` | Provider access, database models and operations, indicator calculations and caching |
+| `backend/alembic/`, `backend/tests/` | Database migrations and backend tests |
+| `frontend/src/App.jsx`, `frontend/src/components/` | Dashboard layout, navigation and views |
+| `frontend/src/hooks/useAccount.js`, `frontend/src/services/api.js` | Session and watchlist state, and same-origin API requests |
+| `frontend/tests/` | Chromium browser regression against a mocked API |
 
-```text
-React Frontend
-      |
-      | HTTP / REST API
-      v
-FastAPI Backend
-      |
-      v
-API Routes
-      |
-      v
-Service Layer
-      |
-      +-------------------+
-      |                   |
-      v                   v
-Data Access          Analytics
-      |                   |
-      v                   v
-Market Data          Technical Indicators
-Provider             and Screening Logic
-      |
-      v
-Normalized Data
-      |
-      v
-API Response
-      |
-      v
-React Frontend
-```
+### Authentication and watchlists
 
-Market data retrieval is isolated within dedicated modules, keeping provider-specific logic separate from the core application and simplifying potential future integrations.
+Google OpenID Connect establishes an opaque server-side session with a seven-day expiry. The browser
+receives an HttpOnly, SameSite=Lax cookie, with Secure and host-only protection in production. PostgreSQL
+stores the session token hash and tracks revocation and expiry. Authenticated writes require the
+configured origin and a session-bound CSRF header. The frontend rechecks sessions across tabs and checks
+the owner of private responses before applying them.
 
-## Project Structure
+A user can save up to 25 stocks. Adding a new ticker at capacity returns `409` with code
+`watchlist_limit_reached` . Adding an existing ticker still succeeds. Older lists above the cap remain
+visible and removable. Market data enrichment is best-effort, so a saved ticker stays visible when its
+quote is unavailable. See the [engineering decisions](docs/engineering-decisions.md) for the design and
+evidence.
 
-```text
-marketlens/
-├── backend/
-│   └── app/
-│       ├── analytics/       # Technical indicators
-│       ├── api/
-│       │   └── routes/      # Quote, screener, news, watchlist APIs
-│       ├── data/            # Data retrieval and storage modules
-│       ├── schemas/         # API request and response schemas
-│       ├── services/        # Application and business logic
-│       ├── utils/           # Caching and logging
-│       └── main.py          # FastAPI entry point
-│
-├── frontend/
-│   └── src/
-│       ├── assets/
-│       ├── components/      # Dashboard and feature components
-│       ├── pages/           # Page-level components
-│       ├── services/
-│       │   └── api.js       # Backend API integration
-│       ├── App.jsx
-│       ├── App.css
-│       ├── index.css
-│       └── main.jsx
-│
-└── README.md
-```
+## Local development
 
-## API Overview
+Use Python 3.13, Node.js 24, npm and Git. Use PostgreSQL for sign-in, watchlists and database integration
+tests. PostgreSQL 17 was used for development and verification.
 
-The FastAPI backend exposes REST endpoints for the application's main features.
+### 1. Install backend dependencies
 
-| Module        | Responsibility                                      |
-| ------------- | --------------------------------------------------- |
-| Quote API     | Stock quotes and related market data                |
-| Screener API  | Stock screening and predefined screening conditions |
-| News API      | Market news retrieval                               |
-| Watchlist API | Watchlist operations                                |
-
-Interactive API documentation is available at `/docs` when the backend is running locally.
-
-## Getting Started
-
-### Prerequisites
-
-- Python 3.13 (recommended for the backend dependencies)
-- Node.js and npm
-- Git
-
-### 1. Clone the repository
-
-```bash
-git clone https://github.com/TejasB08/marketlens.git
-cd marketlens
-```
-
-### 2. Start the backend
-
-From the project root, create a Python virtual environment:
-
-```bash
-python -m venv venv
-```
-
-Activate it on Windows PowerShell:
+In PowerShell, clone the repository and prepare the backend environment.
 
 ```powershell
+git clone https://github.com/TejasB08/marketlens.git
+cd marketlens
+python -m venv venv
 .\venv\Scripts\Activate.ps1
-```
-
-Install the project dependencies from the root `requirements.txt`:
-
-```bash
-pip install -r requirements.txt
-```
-
-Navigate to the backend directory:
-
-```bash
+python -m pip install -r requirements.txt
 cd backend
 ```
 
-Start the FastAPI server:
+### 2. Configure PostgreSQL and Google sign-in
 
-```bash
-uvicorn app.main:app --reload
+Configure this step before using authenticated features. Public research endpoints can run without
+PostgreSQL or Google credentials.
+
+Create a local PostgreSQL database and role, then use [`backend/.env.example`](backend/.env.example) as a
+template for `backend/.env` . Keep the local file out of Git. An example for a loopback database and the
+default Vite origin follows.
+
+```dotenv
+DB_HOST=localhost
+DB_PORT=5432
+DB_NAME=marketlens
+DB_USER=your_local_database_role
+DB_PASSWORD=your_local_database_password
+AUTH_PUBLIC_ORIGIN=http://localhost:5173
+GOOGLE_CLIENT_ID=your_google_web_client_id
+GOOGLE_CLIENT_SECRET=your_google_web_client_secret
 ```
 
-The backend will typically be available at:
+The local file uses UTF-8 and one `KEY=value` per line. Put comments on separate lines. Values are
+literal, and quotes can preserve surrounding whitespace. In development, process environment variables
+override file values. Set `MARKETLENS_ENV` and optional `APP_ROOT_PATH` in the process environment.
+Development mode and an empty prefix are the defaults.
 
-- API server: `http://localhost:8000`
-- Interactive API documentation: `http://localhost:8000/docs`
-
-#### Optional PostgreSQL connection check
-
-From `backend`, copy `.env.example` to `.env` if `.env` does not already exist.
-Edit `.env` locally with your PostgreSQL settings. For the MarketLens local instance,
-use `localhost`, `5432`, `marketlens`, and `marketlens_user` for `DB_HOST`, `DB_PORT`,
-`DB_NAME`, and `DB_USER`. Set `DB_PASSWORD` to the database user's password.
-
-Use UTF-8 and one `KEY=value` per line. Put comments on separate lines. Single
-or double quotes can preserve leading or trailing spaces. Values are literal,
-including `#` and `$`, with no interpolation or escape processing. Git ignores
-`.env`. In development, process environment variables take precedence over
-file values. With `MARKETLENS_ENV=production`, all settings come from the
-process environment.
-
-With the backend virtual environment active, run from `backend`:
-
-```powershell
-python -m app.data.db
-```
-
-`PostgreSQL connection verified.` and exit code `0` mean the check authenticated
-and ran `SELECT 1`. Missing settings and failed connections return exit code `1`
-with a message that omits credentials. The check does not create tables. To test a
-failed connection, temporarily override `DB_PORT` in the shell with an unused
-local port.
-
-The application engine explicitly uses PostgreSQL `READ COMMITTED` even when
-the database or role has a different default. After a watchlist write waits for
-the owner's row lock, its capacity query can see the membership changes the
-previous transaction committed.
-
-To check the effective isolation through the application session factory, run
-from `backend` with the same settings as the running backend. Expect
-`read committed`.
-
-```powershell
-@'
-from sqlalchemy import text
-from app.data.db import get_session_factory
-
-with get_session_factory()() as session:
-    print(session.scalar(text("SHOW transaction_isolation")))
-'@ | python -
-```
-
-#### Apply database migrations
-
-After installing the backend requirements and verifying the PostgreSQL connection,
-run from `backend` with the virtual environment active.
-
-```powershell
-python -m alembic upgrade head
-python -m alembic current
-```
-
-Alembic uses the same database settings as the connection check. To review the
-initial SQL without connecting to a database, run `python -m alembic upgrade head --sql`.
-
-For database integration tests, create a separate PostgreSQL database with an empty
-public schema and a name beginning with `marketlens_test_`. Use a test role that
-owns the disposable database and can create tables in `public`. The concurrency
-suite temporarily changes and restores that database's isolation default.
-Set `MARKETLENS_TEST_DB_HOST`,
-`MARKETLENS_TEST_DB_PORT`, `MARKETLENS_TEST_DB_NAME`, `MARKETLENS_TEST_DB_USER`, and
-`MARKETLENS_TEST_DB_PASSWORD` in the test shell. Enter the password through a masked
-prompt or inject it from a secret store. The suite requires explicit test settings,
-checks the connected database name, and rolls back its migration and test data.
-
-```powershell
-python -m unittest discover -s tests -v
-```
-
-### 3. Start the frontend
-
-Open a second terminal from the project root:
-
-```bash
-cd frontend
-npm install
-npm run dev
-```
-
-Open the local URL provided by Vite, typically `http://localhost:5173`.
-
-Open the app through Vite. The browser sends relative `/api` requests to Vite,
-which forwards them to FastAPI. This workflow uses a single browser origin and the
-API does not grant cross-origin access.
-
-### Google sign-in and private watchlists
-
-In Google Cloud Console, configure Google Auth Platform branding, audience, and
-the sign-in scopes `openid`, `email`, and `profile`. If the app is external and in
-Testing, add the Google accounts you plan to use as test users. Create an OAuth
-client with application type **Web application** and register this exact authorized
-redirect URI for the Vite development server.
+In Google Auth Platform, configure branding, audience and the `openid` , `email` and `profile` scopes.
+Create a **Web application** OAuth client. Add test users if the app uses an external audience in Testing
+mode. Register this exact authorized redirect URI.
 
 ```text
 http://localhost:5173/api/v1/auth/google/callback
 ```
 
-Set these values in the backend process environment or edit `backend/.env` locally.
+Use `localhost` consistently in the browser. If you choose a different Vite port, update both
+`AUTH_PUBLIC_ORIGIN` and the registered redirect URI.
 
-```dotenv
-AUTH_PUBLIC_ORIGIN=http://localhost:5173
-GOOGLE_CLIENT_ID=your_google_client_id
-GOOGLE_CLIENT_SECRET=your_google_client_secret
-```
-
-Apply the database migration and start FastAPI and Vite. Use `localhost` throughout
-the browser flow so the callback receives the same host-only cookie.
-
-1. Open `http://localhost:5173` as a guest. Confirm the market overview and search
-   are available and the sidebar prompts you to sign in to save stocks.
-2. Select **Sign in with Google** and complete Google's sign-in. The account name
-   and your private watchlist should appear in the sidebar. A rejected login
-   displays a sign-in error and lets you try again.
-3. Search for `RELIANCE.NS`, open it, and select **Add to Watchlist**. Reload the
-   page or restart FastAPI and confirm the ticker remains. Open another browser
-   profile and sign in with a second account to verify the lists are independent.
-   Remove the ticker using the sidebar and confirm the detail button can save it again.
-4. Select **Sign out**. The account and saved rows should clear immediately after
-   logout succeeds. The homepage, search, and screener should remain usable.
-   A guest request to `/api/v1/watchlist` returns `401`.
-
-A watchlist can save up to 25 stocks. Adding a new symbol at the limit returns
-`409` with code `watchlist_limit_reached`. Adding a symbol already on the list
-still succeeds. To verify the limit, save 25 distinct symbols, try one more,
-remove a symbol, then retry the add. Existing larger lists remain intact and
-removable.
-
-Each read can enrich up to the first 25 symbols in ticker order. All saved
-symbols stay visible, with unavailable prices when data is missing, the
-enrichment limit is reached, or the worker is busy. Watchlist lookups reuse
-cached quotes and history. Failed lookups cool down for 30 seconds per worker.
-
-To verify logout's CSRF enforcement directly, sign in again and use the same
-origin's browser console. First run
-`await fetch('/api/v1/auth/logout', {method: 'POST'}).then(r => r.status)`.
-For a signed-in user this returns `403` without the CSRF header. Then run the
-request with the CSRF header.
-
-```js
-const { csrf_token: csrf } = await fetch('/api/v1/auth/session').then(response => response.json())
-await fetch('/api/v1/auth/logout', {
-  method: 'POST',
-  headers: {'X-CSRF-Token': csrf},
-}).then(r => r.status)
-```
-
-Expect `204`, then confirm `/api/v1/auth/session` returns the guest response.
-
-To run the frontend browser regression test with a mocked same-origin API, use
-Node 24 and Chromium. The test uses Edge by default on Windows. Set
-`MARKETLENS_TEST_BROWSER` to another Chromium executable if needed. Run from
-`frontend`.
+With the virtual environment active, run the following from `backend`.
 
 ```powershell
+python -m app.data.db
+python -m alembic upgrade head
+python -m alembic current
+```
+
+The connection check runs a read-only `SELECT 1` . On success it prints `PostgreSQL connection verified.`
+Alembic creates the accounts and watchlists schema and applies the OAuth concurrency migration. The
+current head is `0002_oauth_logout_race` . To preview the migration SQL without connecting, run
+`python -m alembic upgrade head --sql` .
+
+### 3. Start both servers
+
+From `backend`, start FastAPI. The Vite proxy targets port 8000.
+
+```powershell
+python -m uvicorn app.main:app --reload
+```
+
+From the project root in a second terminal, install frontend dependencies and start Vite.
+
+```powershell
+cd frontend
+npm ci
+npm run dev
+```
+
+Open `http://localhost:5173`. The backend API docs are available at `http://localhost:8000/docs`.
+
+For a local smoke test, open the dashboard as a guest, search for a ticker such as `RELIANCE.NS` , then
+sign in and add it to the watchlist. Reload to check persistence, remove it, and sign out. Use a separate
+browser profile to check that another account has its own list. Use two tabs in one profile to check that
+an account change updates both.
+
+## API overview
+
+The following routes use the `/api/v1` prefix. `GET /` is a liveness endpoint.
+
+| Access | Method and path | Purpose |
+| --- | --- | --- |
+| Public | `GET /market/overview`, `GET /market/movers`, `GET /market/sector-breakdown` | Index quotes, ranked movers and sector summaries |
+| Public | `GET /quote/{ticker}`, `GET /quote/{ticker}/history` | Stock quote and indicators, and daily price history |
+| Public | `GET /screener/scan`, `GET /screener/preset/{preset_name}` | Full scan, `oversold` and `breakout_watch` |
+| Public | `GET /news` | Recent headlines. `limit` defaults to 15 and accepts 1–50. |
+| Sign-in flow | `GET /auth/google/login`, `GET /auth/google/callback` | Start Google sign-in and handle the response |
+| Session | `GET /auth/session`, `POST /auth/logout` | Read the current account or guest state, and revoke a session |
+| Signed in | `GET /watchlist`, `POST /watchlist/{ticker}`, `DELETE /watchlist/{ticker}` | Read, add or remove a saved ticker for the session owner |
+
+Authenticated changes use `X-CSRF-Token` from the authenticated session response. The server rejects a
+missing sign-in on private watchlist routes with `401` and an invalid origin or CSRF check with `403` .
+See [known limitations](docs/known-limitations.md) for accepted provider and input edge cases.
+
+## Testing
+
+### Backend
+
+Create a disposable PostgreSQL database with an empty `public` schema and a name starting with
+`marketlens_test_` . Use a test role that owns it and can create tables in `public` . Set these variables
+in the test process environment using the disposable credentials.
+
+```text
+MARKETLENS_TEST_DB_HOST
+MARKETLENS_TEST_DB_PORT
+MARKETLENS_TEST_DB_NAME
+MARKETLENS_TEST_DB_USER
+MARKETLENS_TEST_DB_PASSWORD
+```
+
+The suite checks the database identity, tests migration and transaction behavior, and temporarily changes
+and restores the disposable database's isolation default. It uses mocked external providers. Supply the
+password through a masked prompt or secret injection.
+
+```powershell
+# From backend with the virtual environment active
+python -m unittest discover -s tests -v
+```
+
+### Frontend
+
+The browser test runs the production bundle against a mock API. On Windows it uses Edge by default. Set
+`MARKETLENS_TEST_BROWSER` to another Chromium executable if needed.
+
+```powershell
+# From frontend
 npm run build
 node --test --test-timeout=45000 tests/account-browser.test.mjs
 ```
 
-React keeps the verified profile and `csrf_token` from `GET /api/v1/auth/session`
-together in memory. It sends that
-value in `X-CSRF-Token` for watchlist requests and logout. The server compares
-it with the session in the HttpOnly cookie. Watchlist responses include
-`owner_id` so the tab can check the response owner. Session polling never writes
-cookies. Logout revokes the verified session in the database, so its response
-cannot remove a cookie from a newer login.
+Use `npm run lint` for repository-wide frontend lint. See the
+[deferred lint issue](docs/known-limitations.md#build-and-tooling) for the current status.
 
-To check cross-tab behavior, open two tabs in the same browser profile and
-sign out in one, then sign in again with the same or a different account.
-The other tab should reload its verified account and watchlist without exposing
-the previous list. Check a watchlist write and sign-out after switching accounts.
+## Production deployment requirements
 
-#### OAuth and logout overlap
+### Runtime and migration configuration
 
-Apply Alembic revision `0002_oauth_logout_race` before starting the updated
-backend. Stop older workers before restarting with the migrated schema. The
-migration adds nullable coordination fields and does not require a backfill.
-
-To verify the behavior in a browser, sign in and open a second tab in the same
-profile. Start a Google login in the second tab at
-`http://localhost:5173/api/v1/auth/google/login`. Before completing it, sign
-out in the first tab. Then complete the Google flow in the second tab.
-`/api/v1/auth/session` should still return `{"user":null}`. Start a fresh
-Google login and confirm it succeeds. The disposable PostgreSQL suite controls
-both commit orderings and delayed response delivery.
-
-The HttpOnly OAuth browser binding can outlive a ten-minute login attempt.
-It identifies which attempts and sessions a logout can cancel. It cannot be
-used to sign in. Logout with valid CSRF also uses the session's stored browser
-binding, even if the binding cookie is missing or the callback already revoked
-the presented session. When the request binding differs, logout locks both
-bindings in a consistent order and cancels pending and consumed attempts in the
-same transaction as session revocation. A callback cookie delivered afterward
-carries a revoked session if the callback committed first.
-
-A previously dispatched logout with valid CSRF can still revoke a newer
-independent sign-in on the same browser binding if the server processes logout
-later. F5 tracks that case for post-release remediation. Issue #13 uses the
-existing `0002_oauth_logout_race` schema.
-
-When rolling back the earlier Issue #7 release, stop its workers and restore
-the prior backend version before downgrading to `0001_accounts_and_watchlists`.
-Leave Vite proxy debug tracing disabled during OAuth testing.
-
-### Production authentication and proxy configuration
-
-Set the following values in the backend process and the migration job. Use a
-secret store to inject the real client secret and database password. Set the
-deployment mode in the process environment before starting the backend or
-running Alembic.
+Use a separate production Google web client and inject settings into the backend process. Supply the
+database settings and the production mode to the migration job as well. The hostnames and credentials
+below are placeholders.
 
 ```dotenv
 MARKETLENS_ENV=production
@@ -387,191 +226,89 @@ DB_SSLMODE=verify-full
 DB_SSLROOTCERT=/run/certs/postgres-ca.pem
 ```
 
-Use a separate Google OAuth web client and register the exact redirect URI
-`https://marketlens.example.com/api/v1/auth/google/callback`. The API checks the
-configured HTTPS origin and session-bound CSRF for authenticated mutations.
-HTTPS enables Secure, HttpOnly, SameSite=Lax, host-only cookies with the
-`__Host-` prefix. Production checks auth and database settings at startup.
-The settings check does not open a database connection.
+- Production reads configuration from the process environment and validates it at startup. Inject secrets
+  through the hosting environment's secret store. Register the exact callback at the public origin, such
+  as `https://marketlens.example.com/api/v1/auth/google/callback` .
+- Keep Uvicorn on a private interface or socket. If forwarded headers are needed, set
+  `--forwarded-allow-ips` to the trusted ingress addresses or socket. Have ingress discard
+  client-supplied forwarding values and replace them using the trusted proxy chain. Serve the React
+  bundle and `/api` on the same HTTPS origin.
+  [FastAPI proxy configuration](https://fastapi.tiangolo.com/advanced/behind-a-proxy/)
+- Leave `APP_ROOT_PATH` unset for the standard deployment. If the API also uses a prefix such as `/edge`
+  , set it in the backend process and include it in the registered callback path. Keep the site-root
+  `/api` route for the React bundle.
+- Production and non-loopback PostgreSQL require `verify-full` and an absolute path to a trusted CA file.
+  Mount the CA for both runtime and online Alembic, and use a `DB_HOST` covered by the certificate. Local
+  loopback development can use PostgreSQL without a CA.
+  [PostgreSQL certificate verification](https://www.postgresql.org/docs/17/libpq-ssl.html)
+- Keep auth and watchlist responses out of shared caches. Uvicorn access logging keeps method, path and
+  status and omits query strings. Keep lifespan enabled and ASGI trace, library debug and wire-level HTTP
+  logging disabled. Configure redaction separately at ingress, CDN, hosting and tracing layers.
 
-Serve the UI and `/api` on the same HTTPS origin. Bind Uvicorn to a private
-interface or socket and accept connections only from the ingress. If Uvicorn
-needs the forwarded scheme or client IP, enable `--proxy-headers` and set
-`--forwarded-allow-ips` to the expected proxy address or socket. Never set it
-to `*`. Disable proxy headers when they are unnecessary. Have ingress discard
-client-supplied forwarding headers and set its own values from the connection
-or from authenticated upstream proxies. OAuth redirects and mutation origin
-checks use `AUTH_PUBLIC_ORIGIN` regardless of inbound host or forwarding headers.
-See [FastAPI proxy configuration](https://fastapi.tiangolo.com/advanced/behind-a-proxy/).
+### Verify database isolation
 
-Leave `APP_ROOT_PATH` unset for the normal React deployment. For an API exposed
-under a prefix such as `/edge`, set `APP_ROOT_PATH=/edge` in the backend process,
-route that prefix to FastAPI, and register
-`https://marketlens.example.com/edge/api/v1/auth/google/callback` with Google.
-The application supplies the ASGI root path. Configure it here once. The
-callback returns the user to the site root. The existing React bundle requests
-`/api` at the site root, so continue to serve that route if using the bundle
-with a prefixed API.
+The shared engine pins transactions to `READ COMMITTED` so the watchlist capacity query can see writes
+committed by the previous lock holder. From `backend` , use the staging runtime settings and active
+virtual environment. Expect `read committed` .
 
-Production and any non-loopback database require `verify-full` and an absolute
-path to a trusted CA file. Supply the CA to both the app and Alembic and use a
-`DB_HOST` covered by the server certificate. The shared engine config verifies
-the certificate chain and hostname. Development PostgreSQL on `localhost`,
-`127.0.0.1`, or `::1` can continue without a CA. See
-[PostgreSQL certificate verification](https://www.postgresql.org/docs/17/libpq-ssl.html).
+```powershell
+@'
+from sqlalchemy import text
+from app.data.db import get_session_factory
 
-Authentication and watchlist routes send `Cache-Control: no-store` and
-`Referrer-Policy: no-referrer` on responses, including redirects and errors.
-Keep authentication and watchlist caching disabled at every ingress layer.
-Uvicorn access logs retain the method, path and status. The application omits
-query strings from those log entries since Google sends the authorization code
-and state in the callback URL. Auth stage logs and private exception logs use
-sanitized details. Keep Uvicorn lifespan enabled. Startup rejects Uvicorn ASGI
-trace logging because its outer middleware can record the incoming query before
-application redaction. Keep library and wire-level HTTP debugging disabled.
-The CDN, ingress, hosting platform and request tracing services each need their
-own log settings.
+with get_session_factory()() as session:
+    print(session.scalar(text("SHOW transaction_isolation")))
+'@ | python -
+```
 
-#### Production ingress limits
+### Production ingress limits
 
-Enforce limits at the shared ingress before forwarding requests to application
-workers. Use the client address established by the trusted proxy chain as the
-initial key. Apply the same policy to equivalent path forms, including prefixed
-and trailing-slash routes. Start with these suggested budgets and adjust them to
-observed latency, traffic and shared-IP usage.
+Enforce rate limits at the shared ingress, across workers and equivalent paths. Base the client key on
+the trusted proxy chain. The following are suggested starting budgets. Adjust them after staging tests
+for normal and shared-IP traffic.
 
-| Requests | Suggested starting limit per client IP | Rationale |
+| Requests | Starting limit per client IP | Rationale |
 | --- | --- | --- |
-| Google login initiation | 10 per minute, burst 5 | Each anonymous initiation writes to PostgreSQL and may clean up login attempts. A burst accommodates retries and several tabs. |
-| Google callback | 30 per minute, burst 10 | Allows retries or several users behind a shared address. The backend validates each single-use attempt. |
-| Screener scan and presets combined | 20 per minute, burst 5 | A cache miss can trigger work across the NIFTY 50 universe. |
-| Quote, history and news combined | 90 per minute, burst 30 | A normal dashboard loads several results in parallel. |
-| Watchlist reads and writes combined | 60 per minute, burst 15 | Account refreshes across tabs and writes against PostgreSQL can occur together. |
+| Google login initiation | 10 per minute, burst 5 | Limits anonymous writes and cleanup work while allowing retries. |
+| Google callback | 30 per minute, burst 10 | Allows several users behind a shared address to finish sign-in. |
+| Screener scans and presets, movers and sector summaries combined | 20 per minute, burst 5 | Limits repeated work across the configured equity universe. |
+| Quotes, history and news combined | 90 per minute, burst 30 | Allows concurrent dashboard requests. |
+| Watchlist reads and writes combined | 60 per minute, burst 15 | Allows normal writes and refreshes from multiple tabs. |
 
-Return `429` with `Retry-After` when a limit is exceeded. Monitor aggregate
-rates, rejected requests, upstream latency and database load. Verify legitimate
-use from corporate networks and shared NATs before tightening the limits.
-Use an ingress-wide capacity budget in addition to per-client limits to
-bound load from distributed traffic.
+Use an overall capacity budget as well as per-client limits. Return `429` with `Retry-After` and observe
+rejected requests, upstream latency and database load.
 
-#### Issue #12 infrastructure verification checklist
+### Issue #12 infrastructure verification checklist
 
-- [ ] Verify browser HTTPS, same-origin UI and API routing, the exact Google
-  redirect URI, and Secure HttpOnly cookies. Exercise login, logout and
-  watchlist writes with valid and invalid origin and CSRF inputs.
-- [ ] Verify the backend cannot be reached directly, ingress overwrites
-  forwarding headers, and the configured proxy trust and API prefix match
-  the deployed topology.
-- [ ] Confirm CDN and ingress bypass caching for auth and watchlist responses
-  including redirects and errors. Check that a subsequent guest or second
-  account never receives the first account's response.
-- [ ] Inspect independent proxy, CDN, platform, error and tracing logs with
-  synthetic values. Omit OAuth query strings and sensitive request and
-  response headers and bodies, including `Cookie`, `Set-Cookie`,
-  `Authorization`, `X-CSRF-Token`, and OAuth redirect `Location` values.
-  Keep debug HTTP tracing disabled.
-- [ ] Mount the provider CA for both the runtime and migration job. Verify the
-  database connection check and `alembic current` in staging. Verify that
-  a wrong CA or a mismatched hostname fails without retrying with weaker TLS.
-- [ ] Run the runtime isolation check from the staging backend environment and
-  confirm it prints `read committed`. Use the application session factory so
-  the check measures the engine's effective isolation.
-- [ ] Apply shared ingress rate limits and confirm a healthy Google flow under
-  normal and shared-IP traffic, `429` with `Retry-After` above the limit,
-  and protection across all workers and route variants.
+Complete this checklist in staging with the chosen deployment infrastructure before making MarketLens
+public.
 
-## Market Data Integration
+- [ ] Verify HTTPS, HTTP-to-HTTPS redirection, same-origin routing and the exact Google callback.
+      Exercise login, logout, expiry, Secure HttpOnly cookies, origin and CSRF rejection, and watchlist
+      isolation across two profiles.
+- [ ] Verify the backend is private, ingress replaces untrusted forwarding headers, and the trusted proxy
+      and any API prefix match the deployment. Include trailing-slash and prefixed variants where
+      applicable.
+- [ ] Confirm CDN and ingress cache bypass for auth and watchlist responses, including redirects and
+      errors. Verify `Cache-Control: no-store` , `Referrer-Policy: no-referrer` , and account separation
+      at the edge.
+- [ ] Inspect platform, proxy, CDN and tracing logs with synthetic markers. Keep OAuth queries, redirect
+      locations and auth bodies out of logs. Redact sensitive headers such as `Cookie` , `Set-Cookie` ,
+      `Authorization` and `X-CSRF-Token` . Include ingress errors and rate-limited responses in the
+      check.
+- [ ] Use the hosted database's CA to verify both runtime and online Alembic connections. Check rejection
+      with an incorrect CA and a mismatched hostname. Run the application connection and transaction
+      isolation checks and confirm the migration revision.
+- [ ] Apply shared ingress limits. Verify normal and shared-IP traffic, `429` with `Retry-After` , and
+      enforcement across workers and route variants.
+- [ ] Back up the database and rehearse restore. Drain incompatible workers before applying migrations,
+      verify the revision before serving private traffic, and smoke-test sign-in and watchlist writes.
+      Verify database readiness separately from liveness. Include outstanding OAuth attempts in any
+      rollback plan across `0002_oauth_logout_race` .
 
-MarketLens currently uses `yfinance` for market data retrieval. Data fetching is isolated within dedicated modules to keep provider-specific logic separate from the core application and simplify potential future integrations.
+## Project notes
 
-### Market data caches
+- [Engineering decisions and verification](docs/engineering-decisions.md)
+- [Known limitations and accepted backlog](docs/known-limitations.md)
 
-Each backend worker has its own in-memory caches. The capacities below limit
-the number of entries. Actual memory use depends on the payload size, especially
-the historical DataFrames.
-
-| Cache | Entries per worker | TTL | Capacity rationale |
-| --- | ---: | ---: | --- |
-| Stock quotes and history | 512 | 5 minutes | Covers index snapshots, the NIFTY 50 scan, and commonly requested stocks and periods. |
-| Watchlist lookup failures | 512 | 30 seconds | Suppresses repeated misses across users and keeps retries short. |
-| Combined news feed | 1 | 10 minutes | Every requested limit uses the same feed. |
-
-Reads and writes remove expired entries in deadline order. When a cache is full,
-a write evicts the least recently used entry. Hits update recency. The TTL
-starts on write and hits do not extend it. An idle worker keeps expired entries
-until its next cache operation.
-
-`GET /api/v1/news` accepts `limit` from 1 to 50, with a default of 15. It serves a
-slice of up to 50 deduplicated headlines assembled from up to 20 results from
-each of the four configured sources. Concurrent misses within a worker share
-one fetch. A partial feed can be cached. If no headlines are available, the API
-returns `503` and the next request can try again.
-
-News dates accept Unix seconds (including fractional seconds) and ISO 8601.
-Timezone offsets are converted to UTC before sorting and displaying dates.
-An ISO value without an offset is interpreted as UTC. Date-only values are
-interpreted as UTC midnight. Articles with no valid date follow dated articles
-in source order and return `published: null`. Deduplication still keeps the first
-item with a given title.
-
-An unchanged quote returns numeric `0` for `change_percent`. Missing or non-finite
-quote values and a zero previous close can make the change unavailable, which
-the API represents as `null`.
-
-To verify locally, open `/api/v1/news?limit=5` then
-`/api/v1/news?limit=12` within ten minutes. The shorter response should be a
-prefix of the longer one when the same worker handles both requests.
-`/api/v1/news?limit=51` should return `422`.
-
-## Machine Learning Experiments
-
-MarketLens also serves as a foundation for experimenting with machine learning on financial time-series data.
-
-The experimental workflow includes:
-
-1. Preparing historical stock data.
-2. Engineering features from returns, moving averages, momentum, and volatility.
-3. Creating labels for next-day price direction.
-4. Training and evaluating classification models, including Random Forest.
-5. Using chronological train/test splits to evaluate models on later observations.
-
-**Important:** These experiments are educational and exploratory. Historical model performance does not establish a reliable trading edge, and predictions should not be treated as investment advice.
-
-## Engineering Considerations
-
-- **Modular design:** Separate API routes, services, data access, and analytics.
-- **Caching:** Reduce unnecessary repeated requests for market data.
-- **Data validation:** Use structured schemas for API responses.
-- **Extensibility:** Keep external data retrieval isolated from application logic.
-- **Time-series evaluation:** Account for chronological ordering when evaluating predictive models.
-
-## Roadmap
-
-- [x] Implement the FastAPI backend and React frontend.
-- [x] Integrate stock quotes and technical indicators.
-- [x] Build market overview and historical chart components.
-- [x] Implement technical stock screening.
-- [x] Implement the market news feed.
-- [x] Implement watchlist functionality.
-- [ ] Integrate a database for persistent application data.
-- [ ] Implement user authentication and account management.
-- [ ] Add automated tests and improve error handling.
-- [ ] Configure and deploy the frontend and backend.
-- [ ] Add application screenshots and a live demo.
-
-## Limitations
-
-- Market data availability and quality depend on the external provider.
-- Some features may require additional configuration before deployment.
-- ML experiments are not validated financial forecasting systems.
-- Database-backed persistence and user authentication are planned enhancements.
-
-## Author
-
-**Tejas Barde**
-
-- GitHub: [@TejasB08](https://github.com/TejasB08)
-- Project: [MarketLens](https://github.com/TejasB08/marketlens)
-
----
-
+Maintained by [Tejas Barde](https://github.com/TejasB08).
