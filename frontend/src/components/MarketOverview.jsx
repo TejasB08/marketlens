@@ -27,9 +27,9 @@ function MarketOverview() {
         {Object.entries(data).map(([name, values]) => (
           <div key={name} style={{ border: "1px solid #ccc", padding: "16px", borderRadius: "8px" }}>
             <h3>{name}</h3>
-            <p>Price: ₹{values.current_price}</p>
-            <p style={{ color: values.change_percent < 0 ? "red" : "green" }}>
-              {values.change_percent}%
+            <p>Price: {values.current_price == null ? "Unavailable" : `₹${values.current_price}`}</p>
+            <p style={{ color: values.change_percent == null ? "#666" : values.change_percent < 0 ? "red" : "green" }}>
+              {values.change_percent == null ? "Change unavailable" : `${values.change_percent}%`}
             </p>
           </div>
         ))}

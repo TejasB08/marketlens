@@ -1,4 +1,6 @@
-import { useState } from "react"
+import { useEffect, useState } from "react"
+import AuthControls from "./components/AuthControls"
+import { useAccount } from "./hooks/useAccount"
 import MarketOverview from "./components/MarketOverview"
 import TopMovers from "./components/TopMovers"
 import MarketNews from "./components/MarketNews"
@@ -14,11 +16,15 @@ function App() {
   // Kept here (not inside Screener) so coming back from a stock page
   // returns you to the same Oversold / Breakout toggle you left
   const [screenerPreset, setScreenerPreset] = useState("oversold")
-  const [watchlistVersion, setWatchlistVersion] = useState(0)
+  const account = useAccount()
+  const [loginFailed] = useState(() => new URLSearchParams(window.location.search).get("auth") === "failed")
 
-  const handleWatchlistUpdate = () => {
-    setWatchlistVersion((prev) => prev + 1)
-  }
+  useEffect(() => {
+    if (!loginFailed) return
+    const url = new URL(window.location.href)
+    url.searchParams.delete("auth")
+    window.history.replaceState(window.history.state, "", url)
+  }, [loginFailed])
 
   const goHome = () => {
     setView("home")
@@ -43,7 +49,7 @@ function App() {
         >
           ← Back
         </button>
-        <StockDetail ticker={selectedTicker} onStockAdded={handleWatchlistUpdate} />
+        <StockDetail key={selectedTicker} ticker={selectedTicker} account={account} />
       </div>
     )
   } else if (view === "screener") {
@@ -102,11 +108,9 @@ function App() {
             </button>
           </h1>
         </div>
+        <AuthControls account={account} loginFailed={loginFailed} />
         <div style={{ flex: 1, overflowY: "auto" }}>
-          <Watchlist
-            onSelectTicker={setSelectedTicker}
-            refreshTrigger={watchlistVersion}
-          />
+          <Watchlist onSelectTicker={setSelectedTicker} account={account} />
         </div>
       </aside>
 

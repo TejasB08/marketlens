@@ -1,9 +1,22 @@
 import axios from 'axios'
 
-const BASE_URL = 'http://localhost:8000/api/v1'
+const BASE_URL = '/api/v1'
+
+export const GOOGLE_LOGIN_URL = `${BASE_URL}/auth/google/login`
+
+function csrfConfig(csrfToken) {
+  return { headers: { 'X-CSRF-Token': csrfToken } }
+}
+
+export const getSession = async (signal) => {
+  const response = await axios.get(`${BASE_URL}/auth/session`, { signal })
+  return response.data
+}
+
+export const logout = (csrfToken) => axios.post(`${BASE_URL}/auth/logout`, null, csrfConfig(csrfToken))
 
 export const getQuote = async (ticker) => {
-  const response = await axios.get(`${BASE_URL}/quote/${ticker}`)
+  const response = await axios.get(`${BASE_URL}/quote/${encodeURIComponent(ticker)}`)
   return response.data
 }
 
@@ -13,7 +26,7 @@ export const getMarketOverview = async () => {
 }
 
 export const getHistory = async (ticker) => {
-  const response = await axios.get(`${BASE_URL}/quote/${ticker}/history`)
+  const response = await axios.get(`${BASE_URL}/quote/${encodeURIComponent(ticker)}/history`)
   return response.data
 }
 
@@ -42,17 +55,17 @@ export const getMarketNews = async (limit = 10) =>{
   return response.data
 }
 
-export const getWatchlist = async () => {
-  const response = await axios.get(`${BASE_URL}/watchlist`)
+export const getWatchlist = async (csrfToken, signal) => {
+  const response = await axios.get(`${BASE_URL}/watchlist`, { ...csrfConfig(csrfToken), signal })
   return response.data
 }
 
-export const addToWatchlist = async (ticker) => {
-  const response = await axios.post(`${BASE_URL}/watchlist/${ticker}`)
+export const addToWatchlist = async (ticker, csrfToken) => {
+  const response = await axios.post(`${BASE_URL}/watchlist/${encodeURIComponent(ticker)}`, null, csrfConfig(csrfToken))
   return response.data
 }
 
-export const removeFromWatchlist = async (ticker) => {
-  const response = await axios.delete(`${BASE_URL}/watchlist/${ticker}`)
+export const removeFromWatchlist = async (ticker, csrfToken) => {
+  const response = await axios.delete(`${BASE_URL}/watchlist/${encodeURIComponent(ticker)}`, csrfConfig(csrfToken))
   return response.data
 }
