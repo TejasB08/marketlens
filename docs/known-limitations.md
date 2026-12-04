@@ -17,9 +17,6 @@ below are accepted for post-release work.
 
 ## Build and tooling
 
-- The existing `react-hooks/set-state-in-effect` error in `Screener.jsx` prevents a clean repository-wide
-  lint run. The production build and browser regression passed in the reviewed configuration.
-  [Screener component](../frontend/src/components/Screener.jsx)
 - Vite reports a large minified bundle chunk. The production build succeeds. Bundle analysis and code
   splitting are deferred.
 

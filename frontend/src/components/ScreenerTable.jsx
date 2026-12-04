@@ -1,55 +1,19 @@
-function ScreenerTable({ stocks, onSelectTicker }) {
-  if (stocks.length === 0) {
-    return <p>No stocks match this screen right now.</p>
-  }
+import Change from "./Change"
+import { number, price } from "../format"
 
-  return (
-    <table style={{ width: "100%", borderCollapse: "collapse", marginTop: "12px" }}>
-      <thead>
-        <tr style={{ borderBottom: "2px solid #ddd", textAlign: "left" }}>
-          <th style={{ padding: "8px" }}>Ticker</th>
-          <th style={{ padding: "8px" }}>Price</th>
-          <th style={{ padding: "8px" }}>Change %</th>
-          <th style={{ padding: "8px" }}>RSI</th>
-          <th style={{ padding: "8px" }}>EMA20</th>
-          <th style={{ padding: "8px" }}>EMA50</th>
-          <th style={{ padding: "8px" }}>MACD</th>
-        </tr>
-      </thead>
-      <tbody>
-        {stocks.map((stock) => (
-          <tr key={stock.ticker} style={{ borderBottom: "1px solid #eee" }}>
-            <td style={{ padding: "8px" }}>
-              {/* Reuses the same selectedTicker mechanism SearchBar already uses,
-                  so clicking a row shows StockDetail below — no routing needed */}
-              <button
-                onClick={() => onSelectTicker(stock.ticker)}
-                style={{
-                  background: "none",
-                  border: "none",
-                  color: "#0066cc",
-                  cursor: "pointer",
-                  padding: 0,
-                  font: "inherit",
-                  textDecoration: "underline"
-                }}
-              >
-                {stock.ticker}
-              </button>
-            </td>
-            <td style={{ padding: "8px" }}>{stock.current_price}</td>
-            <td style={{ padding: "8px", color: stock.change_percent == null ? "#666" : stock.change_percent >= 0 ? "green" : "red" }}>
-              {stock.change_percent == null ? "Unavailable" : `${stock.change_percent}%`}
-            </td>
-            <td style={{ padding: "8px" }}>{stock.rsi}</td>
-            <td style={{ padding: "8px" }}>{stock.ema20}</td>
-            <td style={{ padding: "8px" }}>{stock.ema50}</td>
-            <td style={{ padding: "8px" }}>{stock.macd}</td>
-          </tr>
-        ))}
-      </tbody>
+export default function ScreenerTable({ stocks, onSelectTicker }) {
+  if (stocks.length === 0) return <p className="state">No stocks match this screen right now.</p>
+  return <div className="table-scroll" role="region" aria-label="Screener results" tabIndex="0">
+    <table><thead><tr>
+      {["Ticker", "Price", "Change %", "RSI", "EMA 20", "EMA 50", "MACD"].map(label => <th key={label}>{label}</th>)}
+    </tr></thead>
+      <tbody>{stocks.map(stock => <tr key={stock.ticker}>
+        <th scope="row"><button className="ticker-button" onClick={() => onSelectTicker(stock.ticker)}>{stock.ticker}</button></th>
+        <td>{price(stock.current_price)}</td><td><Change value={stock.change_percent} /></td>
+        {["rsi", "ema20", "ema50", "macd"].map(field => <td key={field} className={Number.isFinite(stock[field]) ? "" : "unavailable"}>
+          {number(stock[field])}
+        </td>)}
+      </tr>)}</tbody>
     </table>
-  )
+  </div>
 }
-
-export default ScreenerTable

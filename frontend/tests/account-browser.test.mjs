@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { marketFixture, verifyResearchWorkspace } from './research-workspace.mjs'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
@@ -25,10 +26,11 @@ async function until(check, description) {
   throw new Error('Timed out waiting for ' + description)
 }
 
-const neutralColor = 'rgb(102, 102, 102)'
-const green = 'rgb(0, 128, 0)'
-const red = 'rgb(255, 0, 0)'
-const black = 'rgb(0, 0, 0)'
+// Resolved light-theme colors. Each case checks the value, signal and rendered color.
+const neutralColor = 'rgb(86, 108, 117)'
+const green = 'rgb(19, 108, 74)'
+const red = 'rgb(174, 59, 72)'
+const neutralText = 'rgb(23, 45, 55)'
 const unavailable = ['Unavailable', null, neutralColor]
 // JSON number syntax is preserved so the browser parses this as a non-finite number.
 const overflow = JSON.rawJSON('1e309')
@@ -37,12 +39,12 @@ const indicatorCases = [
   ['NOSIGNAL.NS', { macd: 0 }, unavailable, ['0', 'Unavailable', neutralColor]],
   ['INVALID.NS', { rsi: '10', macd: '1', macd_signal: 0 }, unavailable, unavailable],
   ['OVERFLOW.NS', { rsi: overflow, macd: overflow, macd_signal: 0 }, unavailable, unavailable],
-  ['BADSIGNAL.NS', { rsi: 70, macd: 1, macd_signal: overflow }, ['70', 'Neutral', black], ['1', 'Unavailable', neutralColor]],
+  ['BADSIGNAL.NS', { rsi: 70, macd: 1, macd_signal: overflow }, ['70', 'Neutral', neutralText], ['1', 'Unavailable', neutralColor]],
   ['NOINDICATORS.NS', undefined, unavailable, unavailable],
   ['ZERO.NS', { rsi: 0, macd: 0, macd_signal: -1 }, ['0', 'Oversold', green], ['0', 'Bullish', green]],
   ['LOW.NS', { rsi: 25, macd: 0.5, macd_signal: 0 }, ['25', 'Oversold', green], ['0.5', 'Bullish', green]],
   ['STRONG.NS', { rsi: 71, macd: -1, macd_signal: 0 }, ['71', 'Overbought', red], ['-1', 'Bearish', red]],
-  ['EQUAL.NS', { rsi: 30, macd: 0, macd_signal: 0 }, ['30', 'Neutral', black], ['0', 'Bearish', red]],
+  ['EQUAL.NS', { rsi: 30, macd: 0, macd_signal: 0 }, ['30', 'Neutral', neutralText], ['0', 'Bearish', red]],
 ]
 
 function readIndicatorCards() {
@@ -56,6 +58,7 @@ function readIndicatorCards() {
 
 test('production account UI isolates old sessions and responses across two tabs', async t => {
   const profile = await mkdtemp(join(tmpdir(), 'marketlens-browser-'))
+  let marketScenario = null
   let logins = 0
   let rotations = 0
   let latestSession
@@ -136,9 +139,11 @@ test('production account UI isolates old sessions and responses across two tabs'
         const owner_id = foreignOwnerOnce ? 'foreign' : account.id
         const symbols = foreignOwnerOnce ? ['FOREIGN.NS'] : [...entries]
         foreignOwnerOnce = false
-        const data = { owner_id, count: symbols.length, tickers: symbols.map(symbol => ({
-          ticker: symbol, current_price: null, change_percent: null,
-        })) }
+        const tickers = symbols.map(symbol => {
+          const quote = marketScenario ? marketFixture('/quote/' + symbol)?.[1] : null
+          return { ticker: symbol, current_price: quote?.current_price ?? null, change_percent: quote?.change_percent ?? null }
+        })
+        const data = { owner_id, count: symbols.length, tickers }
         await pause('watchlist', data)
         return send(200, data)
       }
@@ -153,6 +158,13 @@ test('production account UI isolates old sessions and responses across two tabs'
       if (req.method === 'POST') entries.add(symbol)
       if (req.method === 'DELETE') entries.delete(symbol)
       return send(200, { owner_id: account.id })
+    }
+    if (marketScenario) {
+      const fixture = marketFixture(path.slice(api.length), marketScenario)
+      if (fixture) {
+        await pause(path.slice(api.length))
+        return send(...fixture)
+      }
     }
     const quotePrefix = api + '/quote/'
     if (path.startsWith(quotePrefix)) {
@@ -174,7 +186,7 @@ test('production account UI isolates old sessions and responses across two tabs'
     }
     if (path.endsWith('/history')) return send(200, [])
     if (path === api + '/market/overview') return send(200, {
-      NIFTY: { current_price: 100, change_percent: 0 },
+      NIFTY_50: { current_price: 100, change_percent: 0 },
       SENSEX: { current_price: null, change_percent: null },
     })
     if (path === api + '/market/movers') return send(200, { gainers: [], losers: [] })
@@ -191,7 +203,7 @@ test('production account UI isolates old sessions and responses across two tabs'
     const file = resolve(dist, '.' + (path === '/' ? '/index.html' : path))
     if (!file.startsWith(dist + sep)) return send(404, {})
     try {
-      const types = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css' }
+      const types = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml' }
       const body = await readFile(file)
       res.writeHead(200, { 'Content-Type': types[extname(file)] ?? 'application/octet-stream' })
       res.end(body)
@@ -260,6 +272,8 @@ test('production account UI isolates old sessions and responses across two tabs'
         await click('Search')
       }
 
+      await cdp('Emulation.setDeviceMetricsOverride', { width: 1440, height: 950, deviceScaleFactor: 1, mobile: false })
+      await cdp('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'light' }] })
       await cdp('Network.enable')
       await cdp('Network.setCacheDisabled', { cacheDisabled: true })
       return { cdp, evaluate, see, click, search }
@@ -271,7 +285,7 @@ test('production account UI isolates old sessions and responses across two tabs'
     await see('NIFTY')
     await see('SENSEX')
     await see('Change unavailable')
-    assert(await evaluate('[...document.querySelectorAll("main p")].some(p => p.textContent === "0%")'))
+    assert(await evaluate('[...document.querySelectorAll("main .index-foot .change")].some(p => p.textContent === "0.00%")'))
     await see('Jan 01, 2024')
     await see('Undated headline')
     assert(await evaluate('[...document.querySelectorAll("main a")].some(a => '
@@ -284,7 +298,7 @@ test('production account UI isolates old sessions and responses across two tabs'
     await click('Screener')
     await see(unavailableTicker)
     const changes = await evaluate('[...document.querySelectorAll("tbody tr")].map(tr => tr.cells[2].textContent)')
-    assert.deepEqual(changes, ['0%', 'Unavailable'])
+    assert.deepEqual(changes, ['0.00%', 'Unavailable'])
 
     await t.test('stock details render unavailable and finite indicator signals correctly', async () => {
       for (const [symbol, , expectedRsi, expectedMacd] of indicatorCases) {
@@ -294,8 +308,9 @@ test('production account UI isolates old sessions and responses across two tabs'
         const cards = await evaluate('(' + readIndicatorCards.toString() + ')()')
         assert.deepEqual(cards, [expectedRsi, expectedMacd], symbol)
       }
-      await see('0% today')
-      await see('Volume: 123')
+      await see('0.00% today')
+      assert(await evaluate('[...document.querySelectorAll(".quote-stat")].some(stat => '
+        + 'stat.querySelector(".caption").textContent === "Volume" && stat.querySelector("strong").textContent === "123")'))
       await see('Sign in to add to watchlist')
       await until(() => evaluate('Boolean(document.querySelector("main .recharts-line-curve"))'), 'the price line')
     })
@@ -303,7 +318,7 @@ test('production account UI isolates old sessions and responses across two tabs'
     await search(unavailableTicker)
     await see('Change unavailable')
     await search()
-    await see('0% today')
+    await see('0.00% today')
     await see('Sign in to add to watchlist')
     failWatchlistRead = true
     await click('Sign in to add to watchlist')
@@ -434,6 +449,14 @@ test('production account UI isolates old sessions and responses across two tabs'
     await second.click('Sign out')
     await see('Sign in to add to watchlist')
     await second.see('Sign in with Google to save stocks')
+
+    await t.test('research journeys, themes and responsive layouts', async () => {
+      marketScenario = 'normal'
+      saved.set('3', new Set(['INFY.NS', 'TATASTEEL.NS']))
+      await verifyResearchWorkspace({ cdp, evaluate, see, click, search, until, origin, holdNext,
+        setScenario: value => { marketScenario = value },
+      })
+    })
   } finally {
     for (const socket of sockets) socket.close()
     if (browser.pid && browser.exitCode === null) {

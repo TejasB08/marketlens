@@ -3,6 +3,17 @@ import { LineChart, Line, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianG
 import { getQuote, getHistory } from "../services/api"
 import { GoogleSignIn } from "./AuthControls"
 
+import Change from "./Change"
+import { number, price } from "../format"
+
+function Indicator({ name, value, tone = "neutral", signal }) {
+  return <div className="panel indicator">
+    <p className="caption">{name}</p>
+    <p className={`indicator-value ${Number.isFinite(value) ? tone : "unavailable"}`}>{number(value)}</p>
+    {signal && <p className="indicator-signal">{signal}</p>}
+  </div>
+}
+
 function StockDetail({ ticker, account }) {
   const [data, setData] = useState(null)
   const [loading, setLoading] = useState(true)
@@ -32,8 +43,8 @@ function StockDetail({ ticker, account }) {
     return () => { active = false }
   }, [ticker])
 
-  if (loading) return <p>Loading {ticker}...</p>
-  if (error) return <p style={{ color: "red" }}>{error}</p>
+  if (loading) return <p className="panel state" role="status">Loading {ticker}...</p>
+  if (error) return <p className="panel state" role="alert">{error}</p>
   if (!data) return null
 
   const { rsi, ema20, ema50, macd, macd_signal: macdSignal } = data.indicators ?? {}
@@ -44,114 +55,60 @@ function StockDetail({ ticker, account }) {
   const canCompareMacd = hasMacd && Number.isFinite(macdSignal)
   const bullish = canCompareMacd && macd > macdSignal
 
-  return (
-    <div>
-      {/* Price Section */}
-      <div style={{ marginBottom: "24px" }}>
-        <h2>{data.ticker}</h2>
-        <h3 style={{ fontSize: "32px", margin: "8px 0" }}>
-          {data.current_price == null ? "Unavailable" : `₹${data.current_price}`}
-        </h3>
-        <p style={{ color: data.change_percent == null ? "#666" : data.change_percent < 0 ? "red" : "green", fontSize: "18px" }}>
-          {data.change_percent == null ? "Change unavailable" : `${data.change_percent}% today`}
-        </p>
-        <p style={{ color: "#666" }}>Volume: {data.volume?.toLocaleString()}</p>
-      </div>
-      {status === "ready" && !user && <GoogleSignIn>Sign in to add to watchlist</GoogleSignIn>}
-      {user && (
-        <button
-          onClick={() => changeWatchlist(data.ticker, "add")}
-          disabled={watchlistBusy || added}
-          style={{
-            padding: "8px 16px", borderRadius: "6px", border: "1px solid #0066cc",
-            background: added ? "#e6f0ff" : "white", color: "#0066cc", cursor: "pointer",
-          }}
-        >
+  return <div className="section-stack">
+    <section className="quote-header" aria-label="Stock quote">
+      <div className="quote-identity"><p className="eyebrow"><span className="market-mark" aria-hidden="true" />Stock research</p>
+        <h1>{data.ticker}</h1></div>
+      <div className="quote-action">
+        {status === "ready" && !user && <GoogleSignIn>Sign in to add to watchlist</GoogleSignIn>}
+        {user && <button className="button accent-button" onClick={() => changeWatchlist(data.ticker, "add")}
+          disabled={watchlistBusy || added}>
           {added ? "✓ Added to Watchlist" : pendingTicker === ticker ? "Saving..." : "+ Add to Watchlist"}
-        </button>
-      )}
-
-      {/* Indicators Section */}
-      <div>
-        <h3>Technical Indicators</h3>
-        <div style={{ display: "flex", gap: "16px", flexWrap: "wrap" }}>
-
-          <div style={{ border: "1px solid #ccc", padding: "16px", borderRadius: "8px", minWidth: "120px" }}>
-            <p style={{ color: "#666", margin: "0" }}>RSI</p>
-            <p style={{
-              fontSize: "24px", margin: "4px 0",
-              color: !hasRsi ? "#666" : oversold ? "green" : overbought ? "red" : "black",
-            }}>
-              {hasRsi ? rsi : "Unavailable"}
-            </p>
-            {hasRsi && (
-              <p style={{ fontSize: "12px", color: "#666" }}>
-                {oversold ? "Oversold" : overbought ? "Overbought" : "Neutral"}
-              </p>
-            )}
-          </div>
-
-          <div style={{ border: "1px solid #ccc", padding: "16px", borderRadius: "8px", minWidth: "120px" }}>
-            <p style={{ color: "#666", margin: "0" }}>EMA 20</p>
-            <p style={{ fontSize: "24px", margin: "4px 0" }}>{ema20}</p>
-          </div>
-
-          <div style={{ border: "1px solid #ccc", padding: "16px", borderRadius: "8px", minWidth: "120px" }}>
-            <p style={{ color: "#666", margin: "0" }}>EMA 50</p>
-            <p style={{ fontSize: "24px", margin: "4px 0" }}>{ema50}</p>
-          </div>
-
-          <div style={{ border: "1px solid #ccc", padding: "16px", borderRadius: "8px", minWidth: "120px" }}>
-            <p style={{ color: "#666", margin: "0" }}>MACD</p>
-            <p style={{
-              fontSize: "24px", margin: "4px 0",
-              color: !canCompareMacd ? "#666" : bullish ? "green" : "red",
-            }}>
-              {hasMacd ? macd : "Unavailable"}
-            </p>
-            {hasMacd && (
-              <p style={{ fontSize: "12px", color: "#666" }}>
-                {!canCompareMacd ? "Unavailable" : bullish ? "Bullish" : "Bearish"}
-              </p>
-            )}
-          </div>
-        </div>
+        </button>}
+        {user && account.watchlist.mutationError && <p className="mobile-error" role="alert">{account.watchlist.mutationError}</p>}
       </div>
-          {/* Chart Section */}
-          {history && (
-            <div style={{ marginTop: "32px" }}>
-              <h3>6 Month Price Chart</h3>
-              <ResponsiveContainer width="100%" height={300}>
-                <LineChart data={history}>
-                  <CartesianGrid strokeDasharray="3 3" />
-                  <XAxis
-                    dataKey="date"
-                    tick={{ fontSize: 11 }}
-                    tickFormatter={(val) => val.slice(5)}
-                  />
-                  <YAxis
-                    domain={["auto", "auto"]}
-                    tick={{ fontSize: 11 }}
-                    tickFormatter={(val) => `₹${val}`}
-                  />
-                  <Tooltip
-                    formatter={(value) => [`₹${value}`, "Close"]}
-                    labelFormatter={(label) => `Date: ${label}`}
-                  />
-                  <Line
-                    type="monotone"
-                    dataKey="close"
-                    stroke="#0066cc"
-                    dot={false}
-                    strokeWidth={2}
-                  />
-                </LineChart>
-              </ResponsiveContainer>
-            </div>
-          )}
-
-        </div>
-  )
+      <div className="quote-summary">
+        <div><span className="caption">Last price</span>
+          <p className="quote-price">{price(data.current_price)}</p>
+          <Change value={data.change_percent} missing="Change unavailable" suffix=" today" /></div>
+        <div className="quote-stat"><span className="caption">Previous close</span><strong>{price(data.previous_close)}</strong></div>
+        <div className="quote-stat"><span className="caption">Volume</span><strong>{number(data.volume)}</strong></div>
+      </div>
+    </section>
+    <section className="panel chart-panel" aria-labelledby="chart-title">
+      <div className="section-heading"><h2 id="chart-title">6 Month Price Chart</h2><span className="chart-key">Daily close · INR</span></div>
+      {!history ? <p className="state" role="status">Loading price history...</p>
+        : !history.length ? <p className="state">Price history unavailable.</p>
+        : <div className="chart-area">
+          <ResponsiveContainer width="100%" height="100%" minWidth={0}>
+            <LineChart data={history} margin={{ top: 12, right: 14, bottom: 4, left: 0 }}
+              title={`Six months of daily closing prices for ${data.ticker}, in rupees`}>
+              <CartesianGrid vertical={false} stroke="var(--grid)" strokeDasharray="3 4" />
+              <XAxis dataKey="date" tickLine={false} axisLine={false} tickMargin={10} minTickGap={28}
+                tick={{ fill: "var(--muted)", fontSize: 11 }} tickFormatter={value => value.slice(5)} />
+              <YAxis domain={["auto", "auto"]} tickLine={false} axisLine={false} width="auto" tickMargin={9}
+                tick={{ fill: "var(--muted)", fontSize: 11 }} tickFormatter={value => `₹${number(value)}`} />
+              <Tooltip isAnimationActive={false} cursor={{ stroke: "var(--muted)", strokeDasharray: "3 3" }}
+                contentStyle={{ background: "var(--surface)", border: "1px solid var(--edge)", borderRadius: 6 }}
+                labelStyle={{ color: "var(--ink)" }} itemStyle={{ color: "var(--accent)" }}
+                formatter={value => [price(value), "Close"]} />
+              <Line type="monotone" dataKey="close" stroke="var(--chart)" strokeWidth={2.5} isAnimationActive={false}
+                dot={history.length === 1} activeDot={{ r: 4, stroke: "var(--surface)", fill: "var(--chart)" }} />
+            </LineChart>
+          </ResponsiveContainer>
+        </div>}
+    </section>
+    <section aria-labelledby="indicator-title">
+      <div className="section-heading"><h2 id="indicator-title">Technical indicators</h2></div>
+      <div className="indicator-grid">
+        <Indicator name="RSI" value={rsi} tone={oversold ? "positive" : overbought ? "negative" : "neutral"}
+          signal={hasRsi && (oversold ? "Oversold" : overbought ? "Overbought" : "Neutral")} />
+        <Indicator name="EMA 20" value={ema20} /><Indicator name="EMA 50" value={ema50} />
+        <Indicator name="MACD" value={macd} tone={!canCompareMacd ? "unavailable" : bullish ? "positive" : "negative"}
+          signal={hasMacd && (!canCompareMacd ? "Unavailable" : bullish ? "Bullish" : "Bearish")} />
+      </div>
+    </section>
+  </div>
 }
 
 export default StockDetail

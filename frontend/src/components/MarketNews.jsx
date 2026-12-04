@@ -1,12 +1,13 @@
 import { useEffect, useState } from "react"
 import { getMarketNews } from "../services/api"
 
+import Icon from "./Icon"
+
 function MarketNews() {
   const [news, setNews] = useState(null)
   const [loading, setLoading] = useState(true)
 
   useEffect(() => {
-    // 12 = four full rows of three. The page scrolls to show them all.
     getMarketNews(12)
       .then(result => {
         setNews(result.results)
@@ -18,47 +19,26 @@ function MarketNews() {
       })
   }, [])
 
-  if (loading) return <p>Loading news...</p>
-  if (!news || news.length === 0) return <p>No market news available right now.</p>
-
-  return (
-    <div>
-      <h3>Market News</h3>
-      <div
-        style={{
-          display: "grid",
-          gridTemplateColumns: "repeat(3, 1fr)",
-          gap: "16px"
-        }}
-      >
-        {news.map((item, idx) => (
-          <a
-            key={idx}
-            href={item.link}
-            target="_blank"
-            rel="noopener noreferrer"
-            style={{
-              display: "block",
-              padding: "12px 14px",
-              border: "1px solid #ccc",
-              borderRadius: "8px",
-              textDecoration: "none",
-              color: "#222"
-            }}
-          >
-            <div style={{ fontSize: "15px" }}>{item.title}</div>
-            {(item.publisher || item.published) && (
-              <div style={{ fontSize: "12px", color: "#888", marginTop: "6px" }}>
-                {item.publisher}
-                {item.publisher && item.published ? " · " : ""}
-                {item.published}
-              </div>
-            )}
-          </a>
-        ))}
-      </div>
-    </div>
-  )
+  return <section aria-labelledby="news-title">
+    <div className="section-heading"><h2 id="news-title">Market news</h2></div>
+    {loading ? <p className="panel state" role="status">Loading news...</p>
+      : !news ? <p className="panel state" role="alert">Could not load market news.</p>
+      : news.length === 0 ? <p className="panel state">No market news available right now.</p>
+      : <div className="news-grid">{news.map(item => {
+        const linked = /^https?:\/\//i.test(item.link ?? "")
+        const content = <>
+          <h3>{item.title}{linked && <Icon name="external" size={14} />}</h3>
+          <p className="news-meta">
+            {item.publisher && <strong>{item.publisher}</strong>}
+            {item.published && <span>{item.published}</span>}
+            {!item.publisher && !item.published && "Source details unavailable"}
+          </p>
+        </>
+        return <article className="panel news-card" key={item.title}>
+          {linked ? <a href={item.link} target="_blank" rel="noopener noreferrer">{content}</a> : <div>{content}</div>}
+        </article>
+      })}</div>}
+  </section>
 }
 
 export default MarketNews
