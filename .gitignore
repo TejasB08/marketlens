@@ -10,3 +10,7 @@ dist/
 
 # VS Code
 .vscode/
+
+# Local AI development instructions and context
+/AGENTS.md
+/HANDOVER.md
