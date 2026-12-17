@@ -29,14 +29,18 @@ class WatchlistEnrichmentTests(unittest.TestCase):
         fixture = self
 
         class Ticker:
-            @property
-            def info(self):
-                fixture.calls["quote"] += 1
-                return {"currentPrice": 110, "previousClose": 100, "volume": 500}
-
             def history(self, period):
+                # The chart response supplies quote data alongside historical prices.
+                fixture.calls["quote"] += 1
                 fixture.calls["history"] += 1
                 return fixture.history.iloc[:0] if ticker in fixture.unavailable else fixture.history
+
+            def get_history_metadata(self):
+                return {
+                    "regularMarketPrice": 110,
+                    "previousClose": 100,
+                    "regularMarketVolume": 500,
+                }
 
         return Ticker()
 
