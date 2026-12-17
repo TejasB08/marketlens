@@ -14,13 +14,17 @@ from app.utils.cache import SimpleCache
 
 class PriceChangeTests(unittest.TestCase):
     def setUp(self):
-        self.info = {}
+        self.metadata = {}
         self.history = pd.DataFrame({"Close": range(100, 170)})
+        self.histories = {}
         self.enterContext(patch.object(fetch, "stock_cache", SimpleCache()))
         self.enterContext(patch.object(fetch.yf, "Ticker", side_effect=self.stock))
 
     def stock(self, ticker):
-        return SimpleNamespace(info=self.info[ticker], history=lambda period: self.history)
+        return SimpleNamespace(
+            history=lambda period: self.histories.get(ticker, self.history),
+            get_history_metadata=lambda: self.metadata[ticker],
+        )
 
     def request(self, path):
         async def request_json():
@@ -55,7 +59,11 @@ class PriceChangeTests(unittest.TestCase):
             ("FLATINT.NS", 100, 100, 0), ("FLATFLOAT.NS", 100.0, 100.0, 0),
         ):
             with self.subTest(symbol=symbol):
-                self.info[symbol] = {"currentPrice": current, "previousClose": previous, "volume": 0}
+                self.metadata[symbol] = {
+                    "regularMarketPrice": current,
+                    "previousClose": previous,
+                    "regularMarketVolume": 0,
+                }
                 quote = self.request("/quote/" + symbol)
                 self.assertEqual(quote["change_percent"], expected)
                 self.assertEqual(quote["volume"], 0)
@@ -63,7 +71,7 @@ class PriceChangeTests(unittest.TestCase):
     def test_zero_current_price_wins_over_fallback_for_int_and_float(self):
         for symbol, price in (("ZEROINT.NS", 0), ("ZEROFLOAT.NS", 0.0)):
             with self.subTest(symbol=symbol):
-                self.info[symbol] = {"currentPrice": price, "regularMarketPrice": 99, "previousClose": 100}
+                self.metadata[symbol] = {"regularMarketPrice": price, "previousClose": 100}
                 raw = fetch.get_stock_data(symbol)
                 self.assertIs(type(raw["current_price"]), type(price))
                 quote = self.request("/quote/" + symbol)
@@ -74,7 +82,12 @@ class PriceChangeTests(unittest.TestCase):
         for index, invalid in enumerate((None, 0, 0.0, float("nan"), float("inf"), -float("inf"))):
             symbol = f"INVALID{index}.NS"
             with self.subTest(previous=invalid):
-                self.info[symbol] = {"currentPrice": 100, "previousClose": invalid, "volume": float("nan")}
+                self.metadata[symbol] = {
+                    "regularMarketPrice": 100,
+                    "previousClose": invalid,
+                    "regularMarketVolume": float("nan"),
+                }
+                self.histories[symbol] = self.history.iloc[:1]
                 quote = self.request("/quote/" + symbol)
                 self.assertEqual(quote["current_price"], 100)
                 self.assertEqual(quote["previous_close"], invalid if invalid == 0 else None)
@@ -83,9 +96,12 @@ class PriceChangeTests(unittest.TestCase):
 
     def test_nonfinite_quote_fields_are_null_in_untyped_overview_and_finite_fallback_works(self):
         for symbol in ("^NSEI", "^NSEBANK", "^BSESN"):
-            self.info[symbol] = {"currentPrice": float("nan"), "regularMarketPrice": float("inf"),
-                                 "previousClose": 100, "volume": -float("inf")}
-        self.info["^NSEI"]["regularMarketPrice"] = 100.0
+            self.metadata[symbol] = {
+                "regularMarketPrice": float("inf"),
+                "previousClose": 100,
+                "regularMarketVolume": -float("inf"),
+            }
+        self.metadata["^NSEI"]["regularMarketPrice"] = 100.0
         overview = self.request("/market/overview")
         self.assertEqual(overview["NIFTY_50"]["change_percent"], 0)
         self.assertIsNone(overview["BANK_NIFTY"]["current_price"])
@@ -93,13 +109,13 @@ class PriceChangeTests(unittest.TestCase):
         self.assertIsNone(overview["SENSEX"]["volume"])
 
     def test_overflowed_change_is_null_even_when_source_prices_are_finite(self):
-        self.info["OVERFLOW.NS"] = {"currentPrice": 1e308, "previousClose": 0.01}
+        self.metadata["OVERFLOW.NS"] = {"regularMarketPrice": 1e308, "previousClose": 0.01}
         quote = self.request("/quote/OVERFLOW.NS")
         self.assertIsNone(quote["change_percent"])
 
     def test_flat_stock_counts_in_screener_movers_and_sector_average(self):
-        self.info["INFY.NS"] = {"currentPrice": 100, "previousClose": 100}
-        self.info["TCS.NS"] = {"currentPrice": 120, "previousClose": 100}
+        self.metadata["INFY.NS"] = {"regularMarketPrice": 100, "previousClose": 100}
+        self.metadata["TCS.NS"] = {"regularMarketPrice": 120, "previousClose": 100}
         with patch.object(screener_service, "NIFTY_50", ["INFY.NS", "TCS.NS"]):
             scan = self.request("/screener/scan")
             self.assertEqual([stock["change_percent"] for stock in scan["results"]], [0, 20])

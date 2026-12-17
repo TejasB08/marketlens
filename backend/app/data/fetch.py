@@ -13,7 +13,6 @@ _WATCHLIST_MAX_INFLIGHT = 4
 _watchlist_lock = Lock()
 _watchlist_failures = SimpleCache(ttl_seconds=30, max_entries=512)
 _watchlist_inflight: set[str] = set()
-_yf_info_lock = Lock()
 _inflight_condition = Condition()
 _inflight_tickers: dict[tuple[str, str], list] = {}
 _partial_stock_cache = SimpleCache(ttl_seconds=15, max_entries=512)
@@ -65,24 +64,23 @@ def get_stock_data(ticker: str, period: str = "6mo") -> dict | None:
     try:
         stock = yf.Ticker(ticker)
 
-        # Serialize stock.info calls so concurrent threads do not race inside yfinance's YfData singleton.
-        with _yf_info_lock:
-            info = stock.info
-        current_price = _finite_number(info.get("currentPrice"))
-        if current_price is None:
-            current_price = _finite_number(info.get("regularMarketPrice"))
-        previous_close = _finite_number(info.get("previousClose"))
-        volume = _finite_number(info.get("volume"))
-
-        change_percent = None
-        if current_price is not None and previous_close is not None and previous_close != 0:
-            change_percent = _finite_number(((current_price - previous_close) / previous_close) * 100)
-
-        # Historical OHLCV data for charts and indicators
+        # History includes chart metadata, so request it before reading metadata.
         history = stock.history(period=period)
 
         if history.empty:
             return None
+
+        # Use .get() rather than iterating the metadata mapping: tradingPeriods is lazy.
+        metadata = stock.get_history_metadata()
+        current_price = _finite_number(metadata.get("regularMarketPrice"))
+        volume = _finite_number(metadata.get("regularMarketVolume"))
+        previous_close = _finite_number(metadata.get("previousClose"))
+        if previous_close is None and "Close" in history and len(history) >= 2:
+            previous_close = _finite_number(history["Close"].iloc[-2])
+
+        change_percent = None
+        if current_price is not None and previous_close is not None and previous_close != 0:
+            change_percent = _finite_number(((current_price - previous_close) / previous_close) * 100)
 
         result = {
             "ticker": ticker,
