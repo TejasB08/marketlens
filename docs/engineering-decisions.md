@@ -150,6 +150,24 @@ movers and sector summaries. Edge also exercises zero and unavailable displays. 
 [Quote processing](../backend/app/data/fetch.py) · [Price tests](../backend/tests/test_price_changes.py)
 · [Browser regression](../frontend/tests/account-browser.test.mjs)
 
+### Read quote data from chart history metadata
+
+On Render, shared outbound IPs received HTTP `429` responses from yfinance's `/v1/test/getcrumb`
+endpoint, followed by HTTP `401 Invalid Crumb` errors from `/v10/finance/quoteSummary`. `get_stock_data()`
+now reads `regularMarketPrice` and `regularMarketVolume` from `stock.get_history_metadata()` after
+`stock.history()` retrieves the chart. Because that response includes both history and metadata,
+`stock.get_history_metadata()` reads the cached metadata and adds zero HTTP requests, avoiding the
+separate quote-summary request.
+
+`previousClose` is used when present. `chartPreviousClose` reflects the chart range start, not
+yesterday's close, so if `previousClose` is absent the fetcher falls back to
+`history["Close"].iloc[-2]` when available. Calls for the same `(ticker, period)` share an in-flight
+fetch. Results without `regularMarketPrice` use a 15-second partial cache so missing quotes can retry
+promptly. [Fetcher](../backend/app/data/fetch.py) ·
+[Concurrency tests](../backend/tests/test_fetch_concurrency.py) ·
+[Price tests](../backend/tests/test_price_changes.py) ·
+[Watchlist enrichment tests](../backend/tests/test_watchlist_enrichment.py)
+
 ### Render technical signals only with finite inputs
 
 Short histories can return null RSI and MACD fields. Numeric coercion and comparison fallbacks once

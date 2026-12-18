@@ -1,5 +1,10 @@
 # MarketLens
 
+**Live demo:** [https://marketlens-steel-zeta.vercel.app/](https://marketlens-steel-zeta.vercel.app/)
+
+**Deployment:** Vercel serves the React frontend, with same-origin `/api` requests proxied to the
+FastAPI backend on Render. Render also hosts PostgreSQL for account and watchlist data.
+
 MarketLens is a full-stack research dashboard for Indian equities. It brings market data, stock charts,
 technical indicators, screening and financial headlines into one interface. Google sign-in lets each user
 save a private watchlist.
