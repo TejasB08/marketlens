@@ -12,7 +12,7 @@ export default function SearchBar({ onSearch }) {
 
   return <form className="ticker-search" role="search" onSubmit={submit}>
     <Icon name="search" size={17} />
-    <input aria-label="Stock ticker" placeholder="Ticker, e.g. RELIANCE.NS" value={input}
+    <input aria-label="Stock ticker" placeholder="Search NSE stock (e.g., TCS, INFY, RELIANCE)" value={input}
       autoComplete="off" spellCheck={false} onChange={event => setInput(event.target.value)} />
     <button type="submit">Search</button>
   </form>

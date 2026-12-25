@@ -18,6 +18,13 @@ _inflight_tickers: dict[tuple[str, str], list] = {}
 _partial_stock_cache = SimpleCache(ttl_seconds=15, max_entries=512)
 
 
+def normalize_ticker(symbol: str) -> str:
+    ticker = symbol.strip().upper()
+    if ticker.startswith("^") or ticker.endswith((".NS", ".BO")):
+        return ticker
+    return f"{ticker}.NS"
+
+
 def _finite_number(value: object) -> int | float | None:
     if not isinstance(value, Real) or isinstance(value, bool):
         return None
@@ -42,6 +49,7 @@ def get_stock_data(ticker: str, period: str = "6mo") -> dict | None:
     ticker: e.g. "RELIANCE.NS"
     period: how much history to fetch e.g. "1mo", "6mo", "1y"
     """
+    ticker = normalize_ticker(ticker)
     cache_key = f"{ticker}_{period}"
     cached = _get_cached_stock(cache_key)
     if cached is not None:
@@ -109,6 +117,7 @@ def get_stock_data(ticker: str, period: str = "6mo") -> dict | None:
 
 
 def _get_watchlist_stock_data(ticker: str, period: str) -> dict | None:
+    ticker = normalize_ticker(ticker)
     cache_key = f"{ticker}_{period}"
     with _watchlist_lock:
         cached = stock_cache.get(cache_key)
