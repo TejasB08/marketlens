@@ -20,6 +20,43 @@ class FetchConcurrencyAndCacheTests(unittest.TestCase):
         self.enterContext(patch.object(fetch, "_partial_stock_cache", self.partial_cache))
         self.enterContext(patch.object(fetch, "_inflight_tickers", {}))
 
+    def test_normalize_ticker_adds_nse_suffix_to_bare_symbols(self):
+        self.assertEqual(fetch.normalize_ticker("tcs"), "TCS.NS")
+        self.assertEqual(fetch.normalize_ticker("  tcs  "), "TCS.NS")
+        self.assertEqual(fetch.normalize_ticker("reliance.bo"), "RELIANCE.BO")
+        self.assertEqual(fetch.normalize_ticker("^nsei"), "^NSEI")
+
+    def test_bare_and_normalized_ticker_share_cached_data(self):
+        metadata = {
+            "regularMarketPrice": 2500.0,
+            "previousClose": 2450.0,
+            "regularMarketVolume": 1000,
+        }
+        provider_ticker = patch.object(fetch.yf, "Ticker", return_value=self._ticker_stub(metadata))
+        with provider_ticker as ticker_factory:
+            bare_result = fetch.get_stock_data("tcs", "6mo")
+            suffixed_result = fetch.get_stock_data("TCS.NS", "6mo")
+
+        ticker_factory.assert_called_once_with("TCS.NS")
+        self.assertIs(suffixed_result, bare_result)
+        self.assertEqual(bare_result["ticker"], "TCS.NS")
+
+    def test_watchlist_bare_ticker_uses_normalized_cache_key(self):
+        metadata = {
+            "regularMarketPrice": 2500.0,
+            "previousClose": 2450.0,
+            "regularMarketVolume": 1000,
+        }
+        with (
+            patch.object(fetch, "_watchlist_failures", SimpleCache(ttl_seconds=30, max_entries=512)),
+            patch.object(fetch, "_watchlist_inflight", set()),
+            patch.object(fetch.yf, "Ticker", return_value=self._ticker_stub(metadata)) as ticker_factory,
+        ):
+            result = fetch._get_watchlist_stock_data("tcs", "6mo")
+
+        ticker_factory.assert_called_once_with("TCS.NS")
+        self.assertEqual(result["ticker"], "TCS.NS")
+
     def _ticker_stub(self, metadata, history=None):
         history_df = self.history if history is None else history
 
