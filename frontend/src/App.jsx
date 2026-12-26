@@ -11,6 +11,7 @@ import Watchlist from "./components/Watchlist"
 import ThemeToggle from "./components/ThemeToggle"
 import Icon from "./components/Icon"
 import "./App.css"
+import { Analytics } from '@vercel/analytics/react'
 
 export default function App() {
   const [view, setView] = useState("home")
@@ -84,5 +85,6 @@ export default function App() {
         </>}
       </main>
     </div>
+    <Analytics />
   </>
 }
